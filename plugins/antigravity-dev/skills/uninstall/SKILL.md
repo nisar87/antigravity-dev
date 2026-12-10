@@ -2,12 +2,12 @@
 name: uninstall
 description: Restore global Claude settings modified by antigravity-dev and print the remaining Claude CLI uninstall commands.
 disable-model-invocation: true
-allowed-tools: Bash(python *agyctl.py*)
+allowed-tools: Bash(python *agyctl.py*), PowerShell(python *agyctl.py*)
 ---
 
 # Uninstall antigravity-dev
 
-Run this command first to restore your user `settings.json` and remove the guard binary:
+Use the Bash tool (not PowerShell) to run this exact command first to restore your user `settings.json`, any HKCU environment overrides recorded by `set-user-env`, and remove the guard binary:
 
 `python "${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py" uninstall --data-dir "${CLAUDE_PLUGIN_DATA}"`
 

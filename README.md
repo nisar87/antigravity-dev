@@ -36,7 +36,7 @@ Check: `claude plugin list` shows both plugins enabled. Start a new `claude` ses
 Then, inside Claude Code, in your project:
 
 ```
-/antigravity-dev:antigravity-dev [project-dir] <requirements | resume>
+/antigravity-dev:antigravity-dev ["project path"] <requirements | resume>
 ```
 
 Example:
@@ -45,11 +45,15 @@ Example:
 /antigravity-dev:antigravity-dev . Build a CLI calculator with unit tests
 ```
 
+If your project path contains spaces, wrap it in double quotes (`"C:\Users\First Last\proj"`), or `cd` into the project and pass `.`.
 (The short form `/antigravity-dev` does not resolve to the skill in Claude Code 2.1.337.)
 On first use the command runs `agyctl ensure` and asks you only for what is missing: consent to install missing
 dependencies with winget, agy sign-in, consent to add six `env` keys to your user `settings.json` (`AGY_BIN`,
 `AGY_MCP_MODEL`, `AGENT_MCP_QUOTA_CHECK_TIMEOUT`, `MCP_TIMEOUT`, `AGY_MCP_FATAL_PATTERNS`, `AGY_GUARD_FORCE_JSON`;
-backup + manifest kept in the plugin data dir), and one Claude Code restart (`claude --continue`, then type: `resume`).
+backup + manifest kept in the plugin data dir), consent to update any conflicting user environment variables in
+`HKCU\Environment` (`agyctl set-user-env --yes`), and one Claude Code restart: restart Claude Code and run
+`/antigravity-dev:antigravity-dev resume` (which re-invokes the skill so its allowed tools apply; your requirements
+and budget are saved before the restart).
 Then it confirms your project init, requirements, and iteration budget in one question and runs the loop while you
 watch. It never runs unattended or on a schedule.
 
@@ -99,3 +103,7 @@ python -B -m unittest discover -s tests
 All suites are SIMULATED (mock agy / fake winget; no Gemini quota, no real `~/.claude`). Throwaway files go to
 `%LOCALAPPDATA%\antigravity-dev-test\`. The config-lock test leaves one fixture there that only an elevated
 command can remove (see `docs/SECURITY.md`).
+
+## Known limitations
+
+- `agent-delegation` registers its `agy`, `codex`, and `opencode` MCP servers in every Claude Code session (including non-workflow directories). To hide the unused ones, you can optionally add `"mcp__plugin_agent-delegation_codex-wrapper"` and `"mcp__plugin_agent-delegation_opencode-wrapper"` to `permissions.deny` in your Claude `settings.json` (the plugin never edits `permissions`).

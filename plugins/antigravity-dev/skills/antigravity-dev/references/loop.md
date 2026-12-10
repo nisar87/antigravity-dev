@@ -14,7 +14,7 @@ CTL = `python "${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py" <command> --data-dir "${CLAU
 7. `CTL brief <dir> --iteration N --req R1,R2 --set-iteration [--extra "precise fix instructions"]`.
    The brief file is written for you; keep `--extra` short and concrete.
 8. `dispatch_agy(prompt="Read and follow the brief at <brief_path>. Working directory: <dir>. Do not touch anything outside it.",
-   model=<picked>, cwd=<dir>, wait_seconds=60, timeout_seconds=3600)`. Never pass force.
+   model=<picked>, cwd=<dir>, wait_seconds=60, timeout_seconds=3600)`. Always pass `model=<picked>` explicitly on every `dispatch_agy` call (do not rely on the `AGY_MCP_MODEL` fallback). Never pass force.
    `CTL state <dir> --last-run <run_id>`.
 9. Follow with `check_run(run_id)` until it is finished (space checks out; do not spin). If the user wants to stop,
    use `CTL cancel <run_id>` (cancel_run does not kill processes on Windows in agent-delegation 1.13.2).

@@ -243,28 +243,65 @@ def cmd_preflight(_args):
         if is_plugin_agy(p)
     ]
     live_records = []
+    stale_records = []
     for path, rec in load_run_records():
         if "_parse_error" in rec:
+            continue
+        if rec.get("state") == "stale" or rec.get("stale") is True:
             continue
         pid = rec.get("pid")
         if isinstance(pid, int) and pid in by_pid:
             proc_info = by_pid[pid]
-            live_records.append(
-                {
-                    "run_id": rec.get("run_id") or os.path.splitext(os.path.basename(path))[0],
-                    "record_path": path,
-                    "recorded_state": rec.get("state"),
-                    "pid": pid,
-                    "live_process_name": proc_info["name"],
-                    "live_command_line": proc_info["command_line"],
-                }
+            run_id = rec.get("run_id") or os.path.splitext(os.path.basename(path))[0]
+            img_ok = (proc_info.get("name") or "").lower() in ("agy.exe", "agy-guard.exe")
+            raw_start = rec.get("started_at") or rec.get("started_at_utc") or rec.get("created_at")
+            rec_start_ts = (
+                float(raw_start)
+                if isinstance(raw_start, (int, float))
+                else parse_iso_utc(raw_start)
             )
+            proc_ts = proc_info.get("creation_ts")
+            time_ok = True
+            if rec_start_ts is not None and proc_ts is not None:
+                time_ok = proc_ts <= rec_start_ts + 5.0
+            if img_ok and time_ok:
+                live_records.append(
+                    {
+                        "run_id": run_id,
+                        "record_path": path,
+                        "recorded_state": rec.get("state"),
+                        "pid": pid,
+                        "live_process_name": proc_info["name"],
+                        "live_command_line": proc_info["command_line"],
+                    }
+                )
+            else:
+                reason = "pid_reused_wrong_image" if not img_ok else "pid_reused_newer_creation_time"
+                rec["stale"] = True
+                rec["stale_reason"] = reason
+                if rec.get("state") == "running":
+                    rec["state"] = "stale"
+                try:
+                    with open(path, "w", encoding="utf-8") as fh:
+                        json.dump(rec, fh, indent=2)
+                except OSError:
+                    pass
+                stale_records.append(
+                    {
+                        "run_id": run_id,
+                        "record_path": path,
+                        "pid": pid,
+                        "live_process_name": proc_info["name"],
+                        "reason": reason,
+                    }
+                )
     ok = (not guards) and (not plugin_agy) and (not live_records)
     out = {
         "ok": ok,
         "agy_guards": guards,
         "plugin_agy": plugin_agy,
         "live_run_records": live_records,
+        "stale_run_records": stale_records,
     }
     print(json.dumps(out, indent=2))
     return 0 if ok else 3
@@ -538,6 +575,9 @@ STATIC_ENV = {
     "AGY_MCP_FATAL_PATTERNS": "resource_exhausted,individual quota reached",
     "AGY_GUARD_FORCE_JSON": "1",
 }
+NUMERIC_TIMEOUT_KEYS = ("MCP_TIMEOUT", "AGENT_MCP_QUOTA_CHECK_TIMEOUT")
+HKCU_ENV_SUBKEY = r"Environment"
+HKLM_ENV_SUBKEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
 
 WINGET_PACKAGES = [
     # (tool, winget id, expected publisher substring, how to detect)
@@ -1692,6 +1732,181 @@ def desired_env(args, current_env):
     return env, model_note
 
 
+def _normalize_reg_map(raw_map):
+    out_map = {}
+    if not isinstance(raw_map, dict):
+        return out_map
+    for k, v in raw_map.items():
+        if k not in MANAGED_ENV_KEYS:
+            continue
+        if isinstance(v, dict):
+            val = v.get("value")
+            rtype = v.get("type") or "REG_SZ"
+            if val is not None:
+                out_map[k] = {"value": str(val), "type": "REG_EXPAND_SZ" if rtype == "REG_EXPAND_SZ" else "REG_SZ"}
+        elif v is not None:
+            out_map[k] = {"value": str(v), "type": "REG_SZ"}
+    return out_map
+
+
+def read_registry_env():
+    fake = os.environ.get("AGYCTL_FAKE_REG_JSON", "").strip()
+    if fake:
+        if os.path.isfile(fake):
+            data = read_json(fake, {}) or {}
+        else:
+            data = json.loads(fake)
+        return {
+            "hkcu": _normalize_reg_map(data.get("hkcu") or {}),
+            "hklm": _normalize_reg_map(data.get("hklm") or {}),
+        }
+    res = {"hkcu": {}, "hklm": {}}
+    if winreg is None:
+        return res
+    for hive_name, root, subkey in (
+        ("hkcu", winreg.HKEY_CURRENT_USER, HKCU_ENV_SUBKEY),
+        ("hklm", winreg.HKEY_LOCAL_MACHINE, HKLM_ENV_SUBKEY),
+    ):
+        try:
+            with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as kh:
+                for k in MANAGED_ENV_KEYS:
+                    try:
+                        val, rtype = winreg.QueryValueEx(kh, k)
+                        tstr = "REG_EXPAND_SZ" if rtype == winreg.REG_EXPAND_SZ else "REG_SZ"
+                        res[hive_name][k] = {"value": str(val), "type": tstr}
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return res
+
+
+def _write_hkcu_env(updates, deletes=()):
+    fake = os.environ.get("AGYCTL_FAKE_REG_JSON", "").strip()
+    if fake:
+        if os.path.isfile(fake):
+            data = read_json(fake, {}) or {}
+            hkcu = data.setdefault("hkcu", {})
+            for k, (val, tstr) in updates.items():
+                hkcu[k] = {"value": str(val), "type": "REG_EXPAND_SZ" if tstr == "REG_EXPAND_SZ" else "REG_SZ"}
+            for k in deletes:
+                hkcu.pop(k, None)
+            atomic_write_text(fake, json.dumps(data, indent=2))
+        return
+    if winreg is None:
+        raise RuntimeError("winreg is unavailable on this platform")
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, HKCU_ENV_SUBKEY, 0, winreg.KEY_SET_VALUE | winreg.KEY_READ) as kh:
+        for k, (val, tstr) in updates.items():
+            rtype = winreg.REG_EXPAND_SZ if tstr == "REG_EXPAND_SZ" else winreg.REG_SZ
+            winreg.SetValueEx(kh, k, 0, rtype, str(val))
+        for k in deletes:
+            try:
+                winreg.DeleteValue(kh, k)
+            except FileNotFoundError:
+                pass
+    try:
+        import ctypes
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 0x0002, 5000, None)
+    except Exception:
+        pass
+
+
+def _env_value_matches(key, actual, desired):
+    if actual is None or desired is None:
+        return True
+    if key in NUMERIC_TIMEOUT_KEYS:
+        try:
+            return int(str(actual).strip()) >= int(str(desired).strip())
+        except (ValueError, TypeError):
+            return False
+    if key == "AGY_BIN":
+        a = os.path.expandvars(str(actual).strip())
+        d = os.path.expandvars(str(desired).strip())
+        if not a or not d:
+            return False
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(d))
+    return str(actual) == str(desired)
+
+
+def _desired_managed_env(args, settings_env):
+    env = dict(STATIC_ENV)
+    env["AGY_BIN"] = guard_dst(args)
+    env["AGY_MCP_MODEL"] = (settings_env or {}).get("AGY_MCP_MODEL") or DEFAULT_LADDER[1]
+    return env
+
+
+def cmd_set_user_env(args):
+    sp = settings_path(args)
+    data, _existed, err = load_settings_for_edit(sp)
+    if err:
+        return out({"ok": False, "error": err}, 2)
+    settings_env = (data or {}).get("env") or {}
+    desired = _desired_managed_env(args, settings_env)
+    hkcu = read_registry_env()["hkcu"]
+    changes = {}
+    for k in MANAGED_ENV_KEYS:
+        if k in hkcu and not _env_value_matches(k, hkcu[k]["value"], desired[k]):
+            changes[k] = {
+                "from": redact_home(hkcu[k]["value"]),
+                "to": redact_home(desired[k]),
+                "type": hkcu[k]["type"],
+            }
+    if not args.yes:
+        return out({"ok": True, "yes": False, "status": "planned", "changes": changes})
+    if not changes:
+        return out({"ok": True, "yes": True, "status": "no_changes", "changes": {}})
+    mp = manifest_path(args)
+    man = read_json(mp, {}) or {}
+    hkcu_man = man.setdefault("hkcu_env", {})
+    updates = {}
+    for k in changes:
+        cur_entry = hkcu[k]
+        if k not in hkcu_man:
+            hkcu_man[k] = {
+                "previous_present": True,
+                "previous": cur_entry["value"],
+                "previous_type": cur_entry["type"],
+                "set": desired[k],
+                "set_type": cur_entry["type"],
+            }
+        else:
+            hkcu_man[k]["set"] = desired[k]
+            hkcu_man[k]["set_type"] = cur_entry["type"]
+        updates[k] = (desired[k], cur_entry["type"])
+    _write_hkcu_env(updates)
+    atomic_write_text(mp, json.dumps(man, indent=2))
+    return out({"ok": True, "yes": True, "status": "applied", "changes": changes, "restart_required": True})
+
+
+def cmd_pending_req(args):
+    proj = os.path.abspath(args.project_dir)
+    pkey = os.path.normcase(proj)
+    pr_path = os.path.join(data_dir(args), "pending-requirements.json")
+    data = read_json(pr_path, {}) or {}
+    if args.clear:
+        existed = pkey in data
+        data.pop(pkey, None)
+        if data:
+            atomic_write_text(pr_path, json.dumps(data, indent=2))
+        elif os.path.isfile(pr_path):
+            os.unlink(pr_path)
+        return out({"ok": True, "cleared": existed, "project_dir": proj})
+    if args.requirements is not None or args.budget is not None:
+        entry = data.get(pkey) or {"project_dir": proj}
+        if args.requirements is not None:
+            entry["requirements"] = args.requirements
+        if args.budget is not None:
+            entry["budget"] = args.budget
+        entry["saved_at"] = iso(now_utc())
+        data[pkey] = entry
+        atomic_write_text(pr_path, json.dumps(data, indent=2))
+        return out({"ok": True, "saved": True, "entry": entry})
+    entry = data.get(pkey)
+    return out({"ok": True, "found": entry is not None, "entry": entry})
+
+
 def cmd_setup(args):
     sp = settings_path(args)
     data, existed, err = load_settings_for_edit(sp)
@@ -1771,18 +1986,18 @@ def cmd_uninstall(args):
     mp = manifest_path(args)
     man = read_json(mp, {}) or {}
     ent = man.get(sp_key)
-    if not ent:
+    if not ent and "hkcu_env" not in man:
         for cand in _candidate_data_dirs(args, sp):
             cand_mp = os.path.join(cand, "setup-manifest.json")
             cand_man = read_json(cand_mp, {}) or {}
-            if sp_key in cand_man:
+            if sp_key in cand_man or "hkcu_env" in cand_man:
                 active_data = cand
                 mp = cand_mp
                 man = cand_man
                 ent = man.get(sp_key)
                 break
     res = {"ok": True, "dry_run": bool(args.dry_run), "settings": sp, "manifest_data_dir": active_data,
-           "restored": {}, "left_unchanged": {}}
+           "restored": {}, "left_unchanged": {}, "hkcu_restored": {}, "hkcu_left_unchanged": {}}
     if ent:
         data, existed, err = load_settings_for_edit(sp)
         if err:
@@ -1817,8 +2032,32 @@ def cmd_uninstall(args):
                 atomic_write_text(mp, json.dumps(man, indent=2))
             elif os.path.isfile(mp):
                 os.unlink(mp)
-    else:
+    elif "hkcu_env" not in man:
         res["note"] = "no setup manifest for this settings file; nothing to restore"
+    hkcu_ent = man.get("hkcu_env")
+    if isinstance(hkcu_ent, dict) and hkcu_ent:
+        cur_hkcu = read_registry_env()["hkcu"]
+        updates = {}
+        deletes = []
+        for k, info in hkcu_ent.items():
+            cur_val = cur_hkcu.get(k, {}).get("value")
+            if cur_val == info.get("set"):
+                if info.get("previous_present"):
+                    updates[k] = (info["previous"], info.get("previous_type", "REG_SZ"))
+                    res["hkcu_restored"][k] = redact_home(info["previous"])
+                else:
+                    deletes.append(k)
+                    res["hkcu_restored"][k] = "<removed>"
+            else:
+                res["hkcu_left_unchanged"][k] = "value changed since set-user-env; not touched"
+        if not args.dry_run:
+            if updates or deletes:
+                _write_hkcu_env(updates, deletes)
+            del man["hkcu_env"]
+            if man:
+                atomic_write_text(mp, json.dumps(man, indent=2))
+            elif os.path.isfile(mp):
+                os.unlink(mp)
     gdst = os.path.join(active_data, "bin", "agy-guard.exe")
     if os.path.isfile(gdst) and not args.dry_run and not man:
         try:
@@ -1946,14 +2185,107 @@ def cmd_ensure(args):
         )
     if not c["agent_delegation_installed"]:
         details["agent_delegation"] = "not found in installed_plugins.json of this config dir"
-    if not c["session"]["AGY_BIN_active"] and not missing and not setup_needed:
-        actions.append("restart_claude")
-        details["restart_reason"] = (
-            "Claude Code must restart once so PATH changes and the new settings.json env keys "
-            "(including AGY_BIN) take effect."
+
+    sp_data, _existed, _err = load_settings_for_edit(settings_path(args))
+    settings_env = (sp_data or {}).get("env") or {}
+    desired = _desired_managed_env(args, settings_env)
+    reg = read_registry_env()
+    hklm_conflicts = []
+    hkcu_conflicts = []
+    parent_conflicts = []
+    flagged_keys = set()
+    for k in MANAGED_ENV_KEYS:
+        dval = desired.get(k)
+        if k in reg["hklm"] and not _env_value_matches(k, reg["hklm"][k]["value"], dval):
+            hklm_conflicts.append({
+                "key": k,
+                "current": redact_home(reg["hklm"][k]["value"]),
+                "new": redact_home(dval),
+            })
+            flagged_keys.add(k)
+        if k in reg["hkcu"] and not _env_value_matches(k, reg["hkcu"][k]["value"], dval):
+            hkcu_conflicts.append({
+                "key": k,
+                "current": redact_home(reg["hkcu"][k]["value"]),
+                "new": redact_home(dval),
+            })
+            flagged_keys.add(k)
+    for k in MANAGED_ENV_KEYS:
+        if k in flagged_keys:
+            continue
+        if k in os.environ and not _env_value_matches(k, os.environ.get(k), desired.get(k)):
+            parent_conflicts.append({
+                "key": k,
+                "current": redact_home(os.environ.get(k)),
+                "new": redact_home(desired.get(k)),
+            })
+    if hklm_conflicts:
+        actions.append("blocked_machine_env")
+        details["blocked_machine_env"] = hklm_conflicts
+        details["blocked_machine_env_note"] = (
+            "Managed environment variable(s) are set in the machine environment (HKLM) and override "
+            "settings.json. An administrator must change or remove them in System Environment Variables."
         )
+    if hkcu_conflicts:
+        actions.append("consent_update_user_env")
+        details["consent_update_user_env"] = hkcu_conflicts
+    if parent_conflicts:
+        actions.append("env_override_parent")
+        details["env_override_parent"] = parent_conflicts
+        details["env_override_parent_note"] = (
+            "Inherited environment variable(s) override settings.json. "
+            "Please start Claude Code from a new terminal window."
+        )
+
+    env_blocked = bool(hklm_conflicts or hkcu_conflicts or parent_conflicts)
+    lr_path = os.path.join(data_dir(args), "last-restart.json")
+    if not c["session"]["AGY_BIN_active"] and not missing and not setup_needed and not env_blocked:
+        reason = (
+            "Claude Code must restart once so PATH changes and the new settings.json env keys "
+            "(including AGY_BIN) take effect. After restarting, run: /antigravity-dev:antigravity-dev resume"
+        )
+        env_snap = {
+            "environ": {k: os.environ.get(k) for k in MANAGED_ENV_KEYS},
+            "settings": {k: settings_env.get(k) for k in MANAGED_ENV_KEYS},
+            "hkcu": {k: reg["hkcu"].get(k) for k in MANAGED_ENV_KEYS},
+            "hklm": {k: reg["hklm"].get(k) for k in MANAGED_ENV_KEYS},
+        }
+        snap_hash = hashlib.sha256(json.dumps(env_snap, sort_keys=True).encode("utf-8")).hexdigest()
+        prev_lr = read_json(lr_path)
+        if prev_lr and prev_lr.get("reason") == reason and prev_lr.get("env_snapshot_hash") == snap_hash:
+            diffs = []
+            for k in MANAGED_ENV_KEYS:
+                dval = desired.get(k)
+                sources = {}
+                if k in os.environ and not _env_value_matches(k, os.environ.get(k), dval):
+                    sources["process_env"] = redact_home(os.environ.get(k))
+                elif k not in os.environ:
+                    sources["process_env"] = "<unset>"
+                if k in reg["hkcu"] and not _env_value_matches(k, reg["hkcu"][k]["value"], dval):
+                    sources["HKCU"] = redact_home(reg["hkcu"][k]["value"])
+                if k in reg["hklm"] and not _env_value_matches(k, reg["hklm"][k]["value"], dval):
+                    sources["HKLM"] = redact_home(reg["hklm"][k]["value"])
+                if k in settings_env and not _env_value_matches(k, settings_env.get(k), dval):
+                    sources["settings_json"] = redact_home(settings_env.get(k))
+                if sources:
+                    diffs.append({"key": k, "expected": redact_home(dval), "sources": sources})
+            actions.append("restart_loop")
+            details["restart_loop"] = diffs
+        else:
+            actions.append("restart_claude")
+            details["restart_reason"] = reason
+            os.makedirs(data_dir(args), exist_ok=True)
+            atomic_write_text(
+                lr_path,
+                json.dumps({"reason": reason, "env_snapshot_hash": snap_hash, "recorded_at": iso(now_utc())}, indent=2),
+            )
     if not actions:
         actions = ["none"]
+        if os.path.isfile(lr_path):
+            try:
+                os.unlink(lr_path)
+            except OSError:
+                pass
     return out({"ok": actions == ["none"], "actions": actions, "details": details})
 
 
@@ -3359,6 +3691,12 @@ def build_parser():
     p.add_argument("--only", default=None)
     p = sp("setup", cmd_setup)
     p.add_argument("--dry-run", action="store_true")
+    p = sp("set-user-env", cmd_set_user_env)
+    p.add_argument("--yes", action="store_true")
+    p = sp("pending-req", cmd_pending_req, True)
+    p.add_argument("--requirements", default=None)
+    p.add_argument("--budget", type=int, default=None)
+    p.add_argument("--clear", action="store_true")
     p = sp("uninstall", cmd_uninstall)
     p.add_argument("--dry-run", action="store_true")
     p = sp("ensure", cmd_ensure)

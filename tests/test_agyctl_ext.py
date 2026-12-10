@@ -20,6 +20,7 @@ class SimulatedSetupTests(unittest.TestCase):
         self.settings = os.path.join(self.data, "cfg", "settings.json")
         os.makedirs(os.path.dirname(self.settings))
         self.env = H.ctl_env(self.data, self.settings)
+        self.env["AGYCTL_FAKE_REG_JSON"] = json.dumps({"hkcu": {}, "hklm": {}})
 
     def tearDown(self):
         H.rmtree(self.data)
@@ -443,6 +444,7 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         self.settings = os.path.join(self.data, "cfg", "settings.json")
         os.makedirs(os.path.dirname(self.settings))
         self.env = H.ctl_env(self.data, self.settings)
+        self.env["AGYCTL_FAKE_REG_JSON"] = json.dumps({"hkcu": {}, "hklm": {}})
 
     def tearDown(self):
         H.rmtree(self.data)
@@ -838,6 +840,170 @@ class RealAgyReadOnlyTests(unittest.TestCase):
         self.assertEqual(rr["outcome"], "pass")
         self.assertGreater(rr["usage"]["total_tokens"], 0)
         self.assertGreater(rr["duration_seconds"], 0)
+
+
+class SimulatedIteration18Tests(unittest.TestCase):
+    """SIMULATED: P-1 OS env overrides, P-2 pending requirements, P-4 stale PID preflight."""
+
+    def setUp(self):
+        self.data = H.new_dir("it18data")
+        self.cfg = H.new_dir("it18cfg")
+        self.settings = os.path.join(self.cfg, "settings.json")
+        self.reg_file = os.path.join(self.data, "fake-reg.json")
+        with open(self.reg_file, "w", encoding="utf-8") as fh:
+            json.dump({"hkcu": {}, "hklm": {}}, fh)
+        with open(self.settings, "w", encoding="utf-8") as fh:
+            json.dump({"extraKnownMarketplaces": {"agent-delegation-mcp": {}}}, fh)
+        self.env = H.ctl_env(self.data, settings=self.settings)
+        self.env["AGYCTL_FAKE_REG_JSON"] = self.reg_file
+        self.env.pop("AGY_BIN", None)
+
+    def tearDown(self):
+        H.rmtree(self.data)
+        H.rmtree(self.cfg)
+
+    def test_p1_hkcu_override_set_user_env_and_uninstall_restore(self):
+        rc, _, so, se = H.run_ctl(["setup"], self.env)
+        self.assertEqual(rc, 0, (so, se))
+        with open(self.reg_file, "w", encoding="utf-8") as fh:
+            json.dump({
+                "hkcu": {
+                    "AGY_BIN": {"value": r"C:\Users\Test\old\agy.exe", "type": "REG_EXPAND_SZ"},
+                    "MCP_TIMEOUT": {"value": "120000", "type": "REG_SZ"},
+                },
+                "hklm": {},
+            }, fh)
+        rc, ens, so, _ = H.run_ctl(["ensure"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertIn("consent_update_user_env", ens["actions"])
+        self.assertNotIn("restart_claude", ens["actions"])
+        keys = [item["key"] for item in ens["details"]["consent_update_user_env"]]
+        self.assertEqual(keys, ["AGY_BIN"])
+
+        # Plan-only without --yes
+        rc, plan, so, _ = H.run_ctl(["set-user-env"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertFalse(plan["yes"])
+        self.assertEqual(plan["status"], "planned")
+        self.assertIn("AGY_BIN", plan["changes"])
+
+        # Apply with --yes, preserving REG_EXPAND_SZ
+        rc, applied, so, _ = H.run_ctl(["set-user-env", "--yes"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertTrue(applied["yes"])
+        self.assertEqual(applied["status"], "applied")
+        with open(self.reg_file, encoding="utf-8") as fh:
+            reg_after = json.load(fh)
+        self.assertEqual(reg_after["hkcu"]["AGY_BIN"]["type"], "REG_EXPAND_SZ")
+        self.assertIn("agy-guard.exe", reg_after["hkcu"]["AGY_BIN"]["value"])
+
+        # Uninstall restores exact previous value and type
+        rc, un, so, _ = H.run_ctl(["uninstall"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertIn("AGY_BIN", un["hkcu_restored"])
+        with open(self.reg_file, encoding="utf-8") as fh:
+            reg_restored = json.load(fh)
+        self.assertEqual(reg_restored["hkcu"]["AGY_BIN"]["value"], r"C:\Users\Test\old\agy.exe")
+        self.assertEqual(reg_restored["hkcu"]["AGY_BIN"]["type"], "REG_EXPAND_SZ")
+
+    def test_p1_hklm_blocked_parent_override_and_loop_breaker(self):
+        rc, _, so, se = H.run_ctl(["setup"], self.env)
+        self.assertEqual(rc, 0, (so, se))
+
+        # HKLM override -> blocked_machine_env
+        with open(self.reg_file, "w", encoding="utf-8") as fh:
+            json.dump({"hkcu": {}, "hklm": {"AGY_BIN": r"C:\Program Files\agy\agy.exe"}}, fh)
+        rc, ens, so, _ = H.run_ctl(["ensure"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertIn("blocked_machine_env", ens["actions"])
+        self.assertIn("administrator", ens["details"]["blocked_machine_env_note"].lower())
+
+        # Parent process override -> env_override_parent
+        with open(self.reg_file, "w", encoding="utf-8") as fh:
+            json.dump({"hkcu": {}, "hklm": {}}, fh)
+        env_parent = dict(self.env, AGY_BIN=r"C:\other\agy.exe")
+        rc, ens2, so, _ = H.run_ctl(["ensure"], env_parent)
+        self.assertEqual(rc, 0, so)
+        self.assertIn("env_override_parent", ens2["actions"])
+        self.assertIn("start Claude Code from a new terminal window", ens2["details"]["env_override_parent_note"])
+
+        # Loop breaker: first ensure -> restart_claude, second identical ensure -> restart_loop
+        rc, r1, so, _ = H.run_ctl(["ensure"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertIn("restart_claude", r1["actions"])
+        self.assertIn("/antigravity-dev:antigravity-dev resume", r1["details"]["restart_reason"])
+        rc, r2, so, _ = H.run_ctl(["ensure"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertIn("restart_loop", r2["actions"])
+        self.assertNotIn("restart_claude", r2["actions"])
+        self.assertTrue(r2["details"]["restart_loop"])
+
+    def test_p2_pending_requirements_save_read_clear(self):
+        proj = H.new_dir("it18proj")
+        try:
+            rc, saved, so, _ = H.run_ctl(
+                ["pending-req", proj, "--requirements", "R1 add, R2 mul", "--budget", "4"], self.env
+            )
+            self.assertEqual(rc, 0, so)
+            self.assertTrue(saved["saved"])
+            rc, got, so, _ = H.run_ctl(["pending-req", proj], self.env)
+            self.assertEqual(rc, 0, so)
+            self.assertTrue(got["found"])
+            self.assertEqual(got["entry"]["requirements"], "R1 add, R2 mul")
+            self.assertEqual(got["entry"]["budget"], 4)
+            rc, clr, so, _ = H.run_ctl(["pending-req", proj, "--clear"], self.env)
+            self.assertEqual(rc, 0, so)
+            self.assertTrue(clr["cleared"])
+            rc, got2, so, _ = H.run_ctl(["pending-req", proj], self.env)
+            self.assertEqual(rc, 0, so)
+            self.assertFalse(got2["found"])
+        finally:
+            H.rmtree(proj)
+
+    def test_p4_preflight_stale_pid_reused(self):
+        runs_dir = os.path.join(self.data, "runs")
+        os.makedirs(runs_dir, exist_ok=True)
+        env = dict(self.env)
+        env["AGY_GUARD_STATE_DIR"] = runs_dir
+        # Record 1: PID reused by powershell.exe -> stale
+        H.write_record(runs_dir, {
+            "schema": 1, "run_id": "rec-ps", "pid": 9991,
+            "started_at": "2026-12-10T10:00:00Z", "state": "running",
+        })
+        # Record 2: PID reused by newer agy.exe (> +5s) -> stale
+        H.write_record(runs_dir, {
+            "schema": 1, "run_id": "rec-newer", "pid": 9992,
+            "started_at": "2026-12-10T10:00:00Z", "state": "running",
+        })
+        env["AGYCTL_PROCS_JSON"] = json.dumps([
+            {"pid": 9991, "ppid": 1, "name": "powershell.exe", "command_line": "pwsh",
+             "creation_date": "2026-12-10T10:00:01Z"},
+            {"pid": 9992, "ppid": 1, "name": "agy.exe", "command_line": "agy.exe",
+             "creation_date": "2026-12-10T10:00:10Z"},
+        ])
+        rc, pf, so, _ = H.run_ctl(["preflight"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertTrue(pf["ok"])
+        self.assertEqual(pf["live_run_records"], [])
+        reasons = {r["run_id"]: r["reason"] for r in pf["stale_run_records"]}
+        self.assertEqual(reasons["rec-ps"], "pid_reused_wrong_image")
+        self.assertEqual(reasons["rec-newer"], "pid_reused_newer_creation_time")
+        with open(os.path.join(runs_dir, "rec-ps.json"), encoding="utf-8") as fh:
+            self.assertTrue(json.load(fh)["stale"])
+
+        # Record 3: live agy-guard.exe within +5s -> preflight exit 3
+        H.write_record(runs_dir, {
+            "schema": 1, "run_id": "rec-live", "pid": 9993,
+            "started_at": "2026-12-10T10:00:00Z", "state": "running",
+        })
+        env["AGYCTL_PROCS_JSON"] = json.dumps([
+            {"pid": 9993, "ppid": 1, "name": "agy-guard.exe", "command_line": "agy-guard.exe",
+             "creation_date": "2026-12-10T10:00:02Z"},
+        ])
+        rc, pf2, so, _ = H.run_ctl(["preflight"], env)
+        self.assertEqual(rc, 3, so)
+        self.assertFalse(pf2["ok"])
+        self.assertEqual([r["run_id"] for r in pf2["live_run_records"]], ["rec-live"])
 
 
 if __name__ == "__main__":

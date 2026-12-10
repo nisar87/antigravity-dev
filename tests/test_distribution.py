@@ -72,11 +72,12 @@ class SimulatedDistributionTests(unittest.TestCase):
         self.assertIn("argument-hint:", fm)
         tools_line = [l for l in fm.splitlines() if l.startswith("allowed-tools:")][0]
         tools = tools_line.split(":", 1)[1].strip()
-        allowed = {"Read", "Grep", "Glob", "Bash(python *agyctl.py*)", "Bash(git status*)", "Bash(git diff*)",
-                   "Bash(git log*)", "Bash(git show*)", "Bash(git rev-parse*)", "Bash(git ls-files*)"}
+        allowed = {"Read", "Grep", "Glob", "Bash(python *agyctl.py*)", "PowerShell(python *agyctl.py*)",
+                   "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)",
+                   "Bash(git rev-parse*)", "Bash(git ls-files*)"}
         for t in ("dispatch_agy", "check_run", "cancel_run", "list_runs", "quota_status", "delegation_status"):
             allowed.add("mcp__plugin_agent-delegation_agy-wrapper__" + t)
-        items = set(re.findall(r"Bash\([^)]*\)|[A-Za-z_][\w\-]*", tools))
+        items = set(re.findall(r"(?:Bash|PowerShell)\([^)]*\)|[A-Za-z_][\w\-]*", tools))
         self.assertTrue(items, tools)
         self.assertEqual(items - allowed, set(), "allowed-tools must stay within the approved list")
         for forbidden in ("Edit", "Write", "NotebookEdit", "codex", "opencode"):
@@ -100,6 +101,9 @@ class SimulatedDistributionTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(upath), upath)
         utext = open(upath, encoding="utf-8").read()
         self.assertIn("disable-model-invocation: true", utext)
+        self.assertIn("Bash(python *agyctl.py*)", utext)
+        self.assertIn("PowerShell(python *agyctl.py*)", utext)
+        self.assertIn("Bash tool", utext)
         for cmd in (
             "agyctl.py",
             "claude plugin uninstall antigravity-dev@antigravity-dev",
@@ -107,6 +111,27 @@ class SimulatedDistributionTests(unittest.TestCase):
             "claude plugin marketplace remove agent-delegation-mcp",
         ):
             self.assertIn(cmd, utext)
+
+    def test_iteration18_skill_and_doc_wording(self):
+        skill = open(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "SKILL.md"), encoding="utf-8").read()
+        loop = open(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "references", "loop.md"),
+                    encoding="utf-8").read()
+        ug = open(os.path.join(H.REPO_ROOT, "docs", "USER-GUIDE.md"), encoding="utf-8").read()
+        readme = open(os.path.join(H.REPO_ROOT, "README.md"), encoding="utf-8").read()
+        # P-2: restart path
+        for txt in (skill, ug, readme):
+            self.assertIn("/antigravity-dev:antigravity-dev resume", txt)
+            self.assertNotIn("claude --continue", txt)
+        # P-3: quoting rule & argument-hint
+        self.assertIn(r'[\"project path\"]', skill)
+        self.assertIn("double quotes", readme)
+        self.assertIn("double quotes", ug)
+        # P-6: explicit model on every dispatch_agy + fallback documented
+        self.assertIn("explicitly on every `dispatch_agy`", loop)
+        self.assertIn("AGY_MCP_MODEL=gemini-4-hydrogen-medium", ug)
+        # P-8: known limitations
+        self.assertIn("mcp__plugin_agent-delegation_codex-wrapper", ug)
+        self.assertIn("mcp__plugin_agent-delegation_opencode-wrapper", readme)
 
     def test_skill_token_and_quota_rules(self):
         skill = open(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "SKILL.md"), encoding="utf-8").read()
@@ -134,7 +159,7 @@ class SimulatedDistributionTests(unittest.TestCase):
         self.assertLessEqual(len(ug.splitlines()), 120, "USER-GUIDE.md must be <= 120 lines")
 
     def test_python_is_stdlib_only(self):
-        stdlib = {"argparse", "datetime", "glob", "io", "json", "os", "subprocess", "sys", "time", "collections",
+        stdlib = {"argparse", "ctypes", "datetime", "glob", "io", "json", "os", "subprocess", "sys", "time", "collections",
                   "hashlib", "re", "shlex", "shutil", "tempfile", "winreg"}
         for p in glob.glob(os.path.join(H.PLUGIN_ROOT, "bin", "*.py")):
             tree = ast.parse(open(p, encoding="utf-8").read())
