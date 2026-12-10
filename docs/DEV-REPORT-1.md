@@ -12,7 +12,8 @@ Authorized exception: Claude implements the plugin infrastructure directly (Anti
 | a2abf39 | Manifests, hook, guard mutex/semaphore/prefix (rebuilt), agyctl workflow commands, mock agy |
 | 4b7b9dd | SIMULATED suites (66 OK), SKILL.md + references, lock fixes, hook fix |
 | b685a43 | Docs, REAL evidence (e2e x3, clean install, hook, slash name), skill Bash-only rule |
-| (this commit) | DEV-REPORT-1 |
+| 3dbb386 | DEV-REPORT-1 |
+| (checkpoint commit) | `Checkpoint: Claude dev exception ends` - REQUIREMENTS statuses made strict, this section |
 
 ## Test counts
 
@@ -82,3 +83,52 @@ No test called the real agy with `--print`; real agy calls made: `agy --version`
   transcripts under `~/.claude/projects/` as every Claude session does. No settings, plugins or skills were changed.
 - E2E evidence shows the model sometimes chose `--tier simple` (low) for the single trivial requirement - expected
   under the skill text, but worth a supervisor opinion.
+
+## Checkpoint: Claude dev exception ends (2026-12-10, on supervisor request)
+
+Antigravity's quota is restored, so Claude's implementation exception ends here. Antigravity is the sole developer again.
+No new features were added at the checkpoint. The only changes are documentation: `REQUIREMENTS.md` statuses and this section.
+
+Checkpoint verification:
+
+| Command | Result |
+| --- | --- |
+| `git status --porcelain` (before) | empty; `tests/helpers.py` and `tests/test_scenarios.py` were already committed in 4b7b9dd |
+| `python -B -W ignore -m unittest discover -s tests` | `Ran 66 tests in 144.4s OK` |
+| process check (Win32_Process: agy-guard.exe; python with mock_agy/fake_agy/run_e2e/unittest) | 0 and 0 running |
+
+Test counts: **SIMULATED: 66 unittest tests, all passing.** **REAL: 3 e2e orchestration runs, 2 slash-name probes,
+1 hook probe, 1 clean-config install sequence (15 commands). All behaved as expected.** None used real agy `--print`.
+
+Requirement status rule: IMPLEMENTED only where passing SIMULATED or REAL tests cover the whole requirement. These
+are OPEN: R-06, R-09, R-17, R-28, R-38, R-40, R-45, R-47.
+
+### Unfinished, by STEP of the brief
+
+- STEP 0: done.
+- STEP 1: done. Open question D16: claude.ai refuses plugins with files in `bin/` (Claude Code itself loads them).
+- STEP 2: `login` is tested only in dry-run (IT-11). `install-deps` is tested only against a fake winget; the
+  publisher strings were never checked against real `winget show` output (IT-16).
+- STEP 3: tiering and fallback are tested only on mock model lists (IT-05). Real 429 through the guard: IT-02.
+- STEP 4: done (SIMULATED). Real agy through the guard: IT-01, IT-03, IT-04, IT-08.
+- STEP 5: elevated `unlock-config` untested (IT-15). The isolation options are documentation only; none is implemented.
+- STEP 6: done (11 scenario tests + 3 REAL e2e runs).
+- STEP 7: clean-config install done. The Windows Sandbox OS-clean test is a kit only and was not run (IT-12, IT-13).
+- STEP 8: the loop has been exercised only by the 3 e2e runs against the mock. Untested: parallel/worktree flow
+  (IT-17), resume after a real interruption (IT-09), and resume/compact hook sources (IT-14).
+- STEP 9: done. Real-agy items are listed in `INTEGRATION-TESTS-PENDING.md`.
+
+### Known defects / weaknesses
+
+1. In a clean config, the dependency is installed only after the `agent-delegation-mcp` marketplace has been added.
+2. Config lock: renaming `.claude` and deleting `CLAUDE.md` through the parent folder are still possible. This is detected, not blocked.
+3. `allowed-tools`: `Bash(python *agyctl.py*)` also matches `python -c ... agyctl.py`, and `Bash(git diff*)` allows `--output=`.
+   Both are forbidden only by skill rules.
+4. The state mirror lives in the same user's data dir. It detects tampering only; a forger who rewrites both copies consistently is not detected.
+5. The semaphore's max count is fixed by the first running guard. A guard killed with `taskkill /F` while other
+   guards run leaks one slot until every guard exits.
+6. The guard mutex keys on `--print` only. `-p` / `--prompt` dispatches would not be serialized (agent-delegation 1.13.2 uses `--print`).
+7. agyctl's fallback data dir (`%LOCALAPPDATA%\antigravity-dev`) is virtualized by the MSIX desktop app. The skill avoids it by always passing `--data-dir`.
+8. `agyctl test` runs developer code in Claude's environment.
+9. Locked test fixture leftover. Its physical path is `%LOCALAPPDATA%\Packages\Claude_<pkg>\LocalCache\Local\antigravity-dev-test\locked-fixture`.
+   Removing it needs an elevated cleanup (`SECURITY.md`).
