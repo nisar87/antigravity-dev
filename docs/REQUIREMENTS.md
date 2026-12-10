@@ -8,10 +8,10 @@ marked REAL. Commits: see `docs/DEV-REPORT-1.md`.
 
 | ID | Requirement | Status | Evidence (test names, commit) | Auditor verdict |
 | --- | --- | --- | --- | --- |
-| R-01 | Windows cancel really kills agy and its whole tree | IMPLEMENTED | test_scenarios.test_hang_cancel_kills_tree (agyctl cancel, tasklist); test_agyctl (iteration-11 cancel tests); real agy: IT-03 pending | PENDING AUDIT |
-| R-02 | Wall-clock timeout kills the tree | IMPLEMENTED | test_guard.test_t5_wall_clock_limit; test_scenarios.test_hang_timeout_kills_tree; real: IT-04 pending | PENDING AUDIT |
+| R-01 | Windows cancel really kills agy and its whole tree | IMPLEMENTED | test_scenarios.test_hang_cancel_kills_tree (agyctl cancel, tasklist); test_agyctl (iteration-11 cancel tests); real agy: IT-03 PASS | VERIFIED by Claude 2026-12-10 (real IT-03/04/05/08) |
+| R-02 | Wall-clock timeout kills the tree | IMPLEMENTED | test_guard.test_t5_wall_clock_limit; test_scenarios.test_hang_timeout_kills_tree; real: IT-04 PASS | VERIFIED by Claude 2026-12-10 (real IT-03/04/05/08) |
 | R-03 | Orphan detection and cleanup | IMPLEMENTED | test_agyctl (preflight/reap/status tests); test_scenarios.test_interrupted_crash_and_guard_kill (Job Object, preflight clean) | PENDING AUDIT |
-| R-04 | Duplicate dispatch prevention | IMPLEMENTED | test_scenarios.test_duplicate_dispatch_same_workspace_refused; test_guard.test_t6_single_run_lock; test_guard_ext.test_parallel_* | PENDING AUDIT |
+| R-04 | Duplicate dispatch prevention | IMPLEMENTED | test_scenarios.test_duplicate_dispatch_same_workspace_refused; test_guard.test_t6_single_run_lock; test_guard_ext.test_parallel_*; real: IT-08 PASS | VERIFIED by Claude 2026-12-10 (real IT-03/04/05/08) |
 | R-05 | Quota exhaustion: detect, stop, record reset, refuse next dispatch | IMPLEMENTED | test_scenarios.test_quota_exhaustion_blocks_and_auto_unblocks; test_agyctl_ext.test_quota_record_from_stderr_file; REAL e2e: docs/evidence/e2e-quota.md; real 429: IT-02 pending | PENDING AUDIT |
 | R-06 | Isolation: enforce what is possible, report the rest honestly | OPEN (no isolation exists; only honest reporting via security-check is tested) | security-check (test_agyctl_ext.test_security_check_fail_safe); docs/SECURITY.md isolation options | PENDING AUDIT |
 | R-07 | Credential protection (env not inherited by agy) | IMPLEMENTED | test_guard.test_t2_env_scrub_and_allow; test_guard_ext.test_scrub_mode_drops_secrets; on-disk credentials NOT protected (documented) | PENDING AUDIT |
@@ -19,7 +19,7 @@ marked REAL. Commits: see `docs/DEV-REPORT-1.md`.
 | R-09 | Zero-config onboarding | OPEN (ensure flow tested SIMULATED; OS-clean install and bootstrap without Python untested: IT-12, IT-13) | test_agyctl_ext.test_doctor_and_ensure_actions; REAL e2e success (ensure -> none); OS-clean: IT-12/IT-13 pending | PENDING AUDIT |
 | R-10 | Idempotent setup | IMPLEMENTED | test_agyctl_ext.test_setup_merges_only_managed_keys_and_is_idempotent; REAL clean-install steps 5, 10 | PENDING AUDIT |
 | R-11 | Uninstall / rollback | IMPLEMENTED | test_agyctl_ext.test_setup_* / test_uninstall_leaves_user_changed_values; REAL docs/evidence/clean-install.md steps 11-15 | PENDING AUDIT |
-| R-12 | Model discovery and fallback | IMPLEMENTED (sim) | test_agyctl_ext.test_models_tiers_and_xhigh; test_scenarios.test_invalid_model_fallback; real ids: IT-05 pending | PENDING AUDIT |
+| R-12 | Model discovery and fallback | IMPLEMENTED | test_agyctl_ext.test_models_tiers_and_xhigh; test_scenarios.test_invalid_model_fallback; real ids: IT-05 PASS | VERIFIED by Claude 2026-12-10 (real IT-03/04/05/08) |
 | R-13 | Loop prevention | IMPLEMENTED | test_scenarios.test_loop_detected_on_third_reopen; test_failure_exit_code_and_no_progress | PENDING AUDIT |
 | R-14 | False-completion prevention | IMPLEMENTED | test_agyctl_ext.test_verified_only_via_verify; test_scenarios.test_incorrect_then_correction; test_malformed_report_flagged | PENDING AUDIT |
 | R-15 | Context management (token economy) | IMPLEMENTED | brief (test_agyctl_ext.test_brief_is_compact_and_incremental), summary < 60 lines (test_summary_under_60_lines), SKILL.md < 120 lines + references (test_distribution) | PENDING AUDIT |
@@ -47,7 +47,7 @@ marked REAL. Commits: see `docs/DEV-REPORT-1.md`.
 | R-32 | verify is the only way to VERIFIED | IMPLEMENTED | test_agyctl_ext.test_verified_only_via_verify | PENDING AUDIT |
 | R-33 | brief (incremental) / audit-pack / test (timeout, last 30 lines) | IMPLEMENTED | test_agyctl_ext.test_brief_is_compact_and_incremental, test_test_command_timeout; test_scenarios.test_success (audit-pack) | PENDING AUDIT |
 | R-34 | quota-gate (exit 8), quota-record (run or stderr file, reset_utc per pool), auto-unblock | IMPLEMENTED | test_scenarios.test_quota_exhaustion_blocks_and_auto_unblocks; test_agyctl_ext.test_quota_record_from_stderr_file | PENDING AUDIT |
-| R-35 | Model tiering; no -xhigh unless --allow-xhigh; invalid model -> next id | IMPLEMENTED | test_agyctl_ext.test_models_tiers_and_xhigh; test_scenarios.test_invalid_model_fallback | PENDING AUDIT |
+| R-35 | Model tiering; no -xhigh unless --allow-xhigh; invalid model -> next id | IMPLEMENTED | test_agyctl_ext.test_models_tiers_and_xhigh; test_scenarios.test_invalid_model_fallback; real: IT-05 PASS | VERIFIED by Claude 2026-12-10 (real IT-03/04/05/08) |
 | R-36 | Skill rule: never force=True, never change billing | IMPLEMENTED | SKILL.md hard rules (test_distribution.test_skill_is_short_and_references_exist checks presence) | PENDING AUDIT |
 | R-37 | Guard: per-workspace mutex, parallel semaphore (1..4), AGY_GUARD_ACTIVE in inherit mode, AGY_GUARD_TARGET_PREFIX; existing tests green | IMPLEMENTED | test_guard_ext.*; test_guard.* (9) + test_agyctl.* (5) still OK | PENDING AUDIT |
 | R-38 | lock-config / check-lock / unlock-config (UAC), fixed fixture, probe rename/delete reported | OPEN (lock/check-lock/probe tested; elevated unlock-config untested: IT-15) | test_config_lock.*; docs/evidence/lock-probe-latest.json; IT-15 pending | PENDING AUDIT |

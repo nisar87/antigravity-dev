@@ -160,17 +160,32 @@ def collect_run_ids(proj, data, calls):
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("scenario", choices=sorted(SCENARIOS))
+    ap.add_argument("scenario", nargs="?", default="success", choices=sorted(SCENARIOS))
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--max-turns", default="90")
     ap.add_argument("--real-agy", action="store_true", help="Use real agy via agy-guard (no mock agy)")
     ap.add_argument("--clean-config", action="store_true", help="Fresh CLAUDE_CONFIG_DIR + marketplace install")
     ap.add_argument("--lifecycle", action="store_true", help="Run update/uninstall/prune/remove after scenario")
+    ap.add_argument("--login-check-only", metavar="CFG_DIR", default=None,
+                    help="Check Claude login in CFG_DIR and print NEEDS_LOGIN or OK")
     return ap.parse_args(argv)
+
+
+def login_check_only(cfg_dir):
+    env = os.environ.copy()
+    env["CLAUDE_CONFIG_DIR"] = os.path.abspath(cfg_dir)
+    rc, out_text = run_claude_subcmd(["-p", "Reply OK", "--model", "haiku"], env, cwd=cfg_dir)
+    if needs_login(out_text) or rc != 0:
+        print("NEEDS_LOGIN")
+        return 3
+    print("OK")
+    return 0
 
 
 def main(argv=None):
     a = parse_args(argv)
+    if a.login_check_only:
+        return login_check_only(a.login_check_only)
     use_clean_cfg = bool(a.clean_config or a.lifecycle)
 
     root = H.new_dir("e2e-" + a.scenario)
@@ -190,30 +205,31 @@ def main(argv=None):
     if claude_cfg_dir:
         env["CLAUDE_CONFIG_DIR"] = claude_cfg_dir
 
-    rc, _d, so, se = H.run_ctl(["setup"], env)
-    assert rc == 0, so + se
-    guard = os.path.join(data, "bin", "agy-guard.exe")
-    env.update({
-        "AGY_BIN": guard,
-        "AGENT_MCP_QUOTA_CHECK_TIMEOUT": "20",
-        "MCP_TIMEOUT": "60000",
-        "AGY_MCP_FATAL_PATTERNS": "resource_exhausted,individual quota reached",
-        "AGY_GUARD_STATE_DIR": os.path.join(data, "guard-runs"),
-        "AGY_GUARD_MAX_SECONDS": "300",
-        "AGENT_MCP_RUN_DIR": os.path.join(data, "runs"),
-    })
-    if a.real_agy:
-        env.pop("AGYCTL_AGY", None)
-        env.pop("AGY_GUARD_REAL_AGY", None)
-        env.pop("AGY_GUARD_TARGET_PREFIX", None)
-        env.setdefault("AGY_MCP_MODEL", "gemini-4-hydrogen-medium")
-    else:
+    if not use_clean_cfg:
+        rc, _d, so, se = H.run_ctl(["setup"], env)
+        assert rc == 0, so + se
+        guard = os.path.join(data, "bin", "agy-guard.exe")
         env.update({
-            "AGY_MCP_MODEL": "gemini-4-hydrogen-high",
-            "AGY_GUARD_REAL_AGY": sys.executable,
-            "AGY_GUARD_TARGET_PREFIX": '"{}"'.format(H.MOCK),
+            "AGY_BIN": guard,
+            "AGENT_MCP_QUOTA_CHECK_TIMEOUT": "20",
+            "MCP_TIMEOUT": "60000",
+            "AGY_MCP_FATAL_PATTERNS": "resource_exhausted,individual quota reached",
+            "AGY_GUARD_STATE_DIR": os.path.join(data, "guard-runs"),
+            "AGY_GUARD_MAX_SECONDS": "300",
+            "AGENT_MCP_RUN_DIR": os.path.join(data, "runs"),
         })
-    env.pop("AGYCTL_RUNS_DIR", None)
+        if a.real_agy:
+            env.pop("AGYCTL_AGY", None)
+            env.pop("AGY_GUARD_REAL_AGY", None)
+            env.pop("AGY_GUARD_TARGET_PREFIX", None)
+            env.setdefault("AGY_MCP_MODEL", "gemini-4-hydrogen-medium")
+        else:
+            env.update({
+                "AGY_MCP_MODEL": "gemini-4-hydrogen-medium",
+                "AGY_GUARD_REAL_AGY": sys.executable,
+                "AGY_GUARD_TARGET_PREFIX": '"{}"'.format(H.MOCK),
+            })
+        env.pop("AGYCTL_RUNS_DIR", None)
 
     clean_setup_log = []
     if use_clean_cfg:
@@ -303,7 +319,7 @@ def main(argv=None):
         for label, subargs in (
             ("plugin update", ["plugin", "update", "antigravity-dev@antigravity-dev"]),
             ("plugin uninstall", ["plugin", "uninstall", "antigravity-dev@antigravity-dev"]),
-            ("plugin prune", ["plugin", "prune"]),
+            ("plugin prune", ["plugin", "prune", "-y"]),
             ("marketplace remove antigravity-dev", ["plugin", "marketplace", "remove", "antigravity-dev"]),
             ("marketplace remove agent-delegation-mcp", ["plugin", "marketplace", "remove", "agent-delegation-mcp"]),
         ):

@@ -50,7 +50,7 @@ class SimulatedSetupTests(unittest.TestCase):
         self.assertEqual(s["env"]["AGENT_MCP_QUOTA_CHECK_TIMEOUT"], "20")
         self.assertEqual(s["env"]["AGY_MCP_FATAL_PATTERNS"], "resource_exhausted,individual quota reached")
         self.assertEqual(s["env"]["AGY_GUARD_FORCE_JSON"], "1")
-        self.assertEqual(s["env"]["AGY_MCP_MODEL"], "gemini-4-hydrogen-high")
+        self.assertEqual(s["env"]["AGY_MCP_MODEL"], "gemini-4-hydrogen-medium")
         self.assertEqual(s["env"]["AGY_BIN"], os.path.join(self.data, "bin", "agy-guard.exe"))
         self.assertTrue(os.path.isfile(s["env"]["AGY_BIN"]))
         self.assertEqual(set(s["env"]) - {"OTHER"}, {"AGY_BIN", "AGY_MCP_MODEL", "AGENT_MCP_QUOTA_CHECK_TIMEOUT",
@@ -144,9 +144,17 @@ class SimulatedSetupTests(unittest.TestCase):
         rc, d, so, _ = H.run_ctl(["doctor", "--fast"], self.env)
         self.assertIn("setup_needed", d["problems"])
         rc, d, so, _ = H.run_ctl(["ensure"], self.env)
-        self.assertIn("restart_claude", d["actions"], so)
+        self.assertIn("consent_setup", d["actions"], so)
+        self.assertNotIn("restart_claude", d["actions"], so)
         self.assertIn("consent_add_dependency_marketplace", d["actions"], so)
-        self.assertTrue(d["details"]["setup"]["changed"])
+        self.assertFalse(os.path.isfile(self.settings), "ensure must not write settings.json without consent")
+        self.assertIn("AGY_BIN", d["details"]["consent_setup"]["env_changes"])
+        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        self.assertEqual(rc, 0, so)
+        rc, d, so, _ = H.run_ctl(["ensure"], self.env)
+        self.assertNotIn("consent_setup", d["actions"], so)
+        self.assertIn("restart_claude", d["actions"], so)
+        self.assertTrue(d["details"].get("restart_reason"))
         s = self.read_settings()
         s["extraKnownMarketplaces"] = {"agent-delegation-mcp": {"source": {"source": "github", "repo": "artcar12/agent-delegation-mcp"}}}
         self.write_settings(s)
@@ -183,9 +191,65 @@ class SimulatedSetupTests(unittest.TestCase):
         self.assertTrue(all(i["status"] == "refused_publisher_mismatch" for i in d["plan"]))
 
     def test_login_dry_run(self):
-        rc, d, so, _ = H.run_ctl(["login", "--dry-run"], self.env)
+        rc, d, so, se = H.run_ctl(["login", "--dry-run"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(d["command"][-1].endswith("mock_agy.py"))
+        expected_steps = (
+            "A new window opens running agy. Sign in with your Google account in the browser it opens, "
+            "close the window, then type: continue"
+        )
+        self.assertEqual(d["steps"], expected_steps)
+        self.assertIn(expected_steps, se)
+
+    def test_uninstall_searches_candidate_data_dirs(self):
+        self.write_settings({"env": {"OTHER": "1"}})
+        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        self.assertEqual(rc, 0, so)
+        other_data = H.new_dir("other-data")
+        try:
+            env2 = dict(self.env)
+            env2.pop("AGYCTL_DATA_DIR", None)
+            env2["CLAUDE_PLUGIN_DATA"] = self.data
+            rc, d, so, _ = H.run_ctl(["uninstall", "--data-dir", other_data], env2)
+            self.assertEqual(rc, 0, so)
+            self.assertEqual(os.path.normcase(d["manifest_data_dir"]), os.path.normcase(self.data))
+            self.assertEqual(self.read_settings(), {"env": {"OTHER": "1"}})
+        finally:
+            H.rmtree(other_data)
+
+    def test_invalid_model_available_full_names_and_default_fallback(self):
+        p = os.path.join(self.data, "bad_model.stderr")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(
+                'invalid model selection (--model "gemini-4-doesnotexist-low")\n'
+                "Available models:\n"
+                "  Gemini 4 Hydrogen (Low)\n"
+                "  Gemini 4 Hydrogen (Medium)\n"
+                "  Orchestrator\n"
+            )
+        failing = os.path.join(self.data, "agy_no_models.py")
+        with open(failing, "w", encoding="utf-8") as fh:
+            fh.write("import sys\nsys.exit(1)\n")
+        env = dict(self.env, AGYCTL_AGY=failing)
+        rc, d, so, _ = H.run_ctl(["quota-record", "--stderr-file", p, "--model", "gemini-4-doesnotexist-low"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["event"], "invalid_model")
+        self.assertEqual(d["available"], ["Gemini 4 Hydrogen (Low)", "Gemini 4 Hydrogen (Medium)", "Orchestrator"])
+        self.assertEqual(d["next_model"], "gemini-4-hydrogen-medium")
+
+    def test_known_tool_locations_resolve_without_path(self):
+        fake_home = H.new_dir("fake-home")
+        try:
+            uv_bin = os.path.join(fake_home, ".local", "bin", "uv.exe")
+            os.makedirs(os.path.dirname(uv_bin), exist_ok=True)
+            with open(uv_bin, "wb") as fh:
+                fh.write(b"stub")
+            env = dict(self.env, USERPROFILE=fake_home, PATH="", AGYCTL_NO_REGISTRY_PATH="1")
+            env.pop("AGYCTL_UV", None)
+            rc, d, so, _ = H.run_ctl(["doctor", "--fast"], env)
+            self.assertEqual(os.path.normcase(d["checks"]["uv"]["found"]), os.path.normcase(uv_bin))
+        finally:
+            H.rmtree(fake_home)
 
 
 class SimulatedProjectTests(unittest.TestCase):
@@ -276,8 +340,33 @@ class SimulatedProjectTests(unittest.TestCase):
             json.dump(st, fh)
         rc, _, text, _ = H.run_ctl(["summary", self.proj], self.env)
         self.assertIn("TAMPERED", text)
+        self.assertIn("Next: TAMPERED:", text)
         rc, d, so, _ = H.run_ctl(["audit-pack", self.proj, "--since", "HEAD"], self.env)
         self.assertIn("STATE_TAMPERED", d["alerts"])
+
+    def test_stop_messages_next_step(self):
+        H.run_ctl(["init-project", self.proj], self.env)
+        # Exit 5: loop_detected
+        H.run_ctl(["finding", self.proj, "--id", "F1", "--text", "bug", "--req", "R1"], self.env)
+        for _ in range(3):
+            H.run_ctl(["finding", self.proj, "--id", "F1", "--close"], self.env)
+            rc, d, so, se = H.run_ctl(["finding", self.proj, "--id", "F1", "--reopen"], self.env)
+        self.assertEqual(rc, 5, so)
+        self.assertTrue(d.get("next_step"))
+        self.assertIn("Next step:", se)
+        # Exit 9: security-check
+        rc, d, so, se = H.run_ctl(["security-check", self.proj], dict(self.env, AGY_BIN=""))
+        self.assertEqual(rc, 9, so)
+        self.assertTrue(d.get("next_step"))
+        self.assertIn("Next step:", se)
+        # Exit 8: quota-gate
+        qfile = os.path.join(self.data, "quota.json")
+        with open(qfile, "w", encoding="utf-8") as fh:
+            json.dump({"pools": {"Gemini Models": {"blocked": True, "reset_utc": "2099-01-01T00:00:00Z"}}, "history": []}, fh)
+        rc, d, so, se = H.run_ctl(["quota-gate", "--pool", "Gemini Models"], self.env)
+        self.assertEqual(rc, 8, so)
+        self.assertTrue(d.get("next_step"))
+        self.assertIn("Next step:", se)
 
     def test_protected_file_change_alert(self):
         H.run_ctl(["init-project", self.proj], self.env)

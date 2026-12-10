@@ -29,20 +29,15 @@ Use the Bash tool (not PowerShell) and run each CTL or git command on its own: n
 
 ## Start
 
-1. `CTL ensure`. For each returned action ask the user ONLY about that action, then act:
-   `consent_install_deps` -> ask (say it runs winget and accepts the package/source agreements) -> `CTL install-deps --yes`;
-   `consent_add_dependency_marketplace` -> ask -> `CTL add-dependency-marketplace --yes`;
-   `agy_login` -> ask -> `CTL login` (user signs in, then re-run ensure);
-   `restart_claude` -> tell the user to restart Claude Code and re-invoke this command, then stop.
-   `none` -> continue.
-2. `CTL security-check <dir>`. Non-zero exit -> stop and explain; do not dispatch.
-3. Project state:
-   - state exists -> `CTL summary <dir>` (resume). If it says TAMPERED, tell the user and stop until they decide.
-   - no state -> `CTL detect <dir>`, show stack + test command, ask consent ONCE, then `CTL init-project <dir>`
-     (creates only `.agent-runs/antigravity-dev/`; CLAUDE.md and .claude/ are never touched).
-4. Confirm with the user ONCE: requirement list (IDs R1..Rn) and iteration budget (default 5). Record them:
-   `CTL state <dir> --req R1 --text "..."` (one per requirement), `CTL state <dir> --budget N --status running`.
-   Optionally offer `CTL lock-config <dir>` (opt-in; unlock needs UAC). Note the base commit with `git rev-parse HEAD`.
+1. If any CTL call prints "Python was not found", tell the user to run `winget install -e --id Python.Python.3.12` and stop.
+2. `CTL ensure`. Ask the user ONCE for any returned consent actions (combine `consent_install_deps` — runs winget with package/source agreements — and `consent_setup` — show exact env keys/values from `details.consent_setup` — into one question when both appear), then run `CTL install-deps --yes` and/or `CTL setup` before restarting.
+   - `agy_login` -> ask -> `CTL login`, then show verbatim: `A new window opens running agy. Sign in with your Google account in the browser it opens, close the window, then type: continue` (re-run ensure after).
+   - `restart_claude` (or if `dispatch_agy` is unavailable after setup) -> tell the user `details.restart_reason` and ask them to restart Claude Code (`claude --continue`, then type: `resume`), then stop.
+   - `none` -> continue.
+3. `CTL security-check <dir>`. Non-zero exit -> stop and explain using its `next_step`; do not dispatch.
+4. Project state:
+   - state exists -> `CTL summary <dir>` (resume). If it says TAMPERED, show its `Next:` line and stop until the user decides.
+   - no state -> `CTL detect <dir>`, then ask consent ONCE with stack, test command, requirements (R1..Rn), and budget (default 5). Record: `CTL init-project <dir>`, `CTL state <dir> --req R1 --text "..."`, `CTL state <dir> --budget N --status running`, and `git rev-parse HEAD`.
 
 ## Iteration loop
 

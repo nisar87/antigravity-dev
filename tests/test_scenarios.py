@@ -152,7 +152,7 @@ class SimulatedScenarioTests(unittest.TestCase):
         rc, d, so, _ = H.run_ctl(["quota-record", "--from-run", "run-badmodel"], self.env)
         self.assertEqual(d["event"], "invalid_model", so)
         self.assertEqual(d["model"], "gemini-4-hydrogen-high")
-        self.assertEqual(d["next_model"], "gemini-5-helium-high")
+        self.assertEqual(d["next_model"], "gemini-5-helium-medium")
         self.assertNotIn("xhigh", d["next_model"])
         rc, rec = self.dispatch(p, "run-goodmodel", model=d["next_model"])
         self.assertEqual(rc, 0)

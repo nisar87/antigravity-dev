@@ -95,6 +95,19 @@ class SimulatedDistributionTests(unittest.TestCase):
         for rule in ("force=True", "security-check", "quota-gate", "verify", "never"):
             self.assertIn(rule, body)
 
+    def test_uninstall_skill_present_and_valid(self):
+        upath = os.path.join(H.PLUGIN_ROOT, "skills", "uninstall", "SKILL.md")
+        self.assertTrue(os.path.isfile(upath), upath)
+        utext = open(upath, encoding="utf-8").read()
+        self.assertIn("disable-model-invocation: true", utext)
+        for cmd in (
+            "agyctl.py",
+            "claude plugin uninstall antigravity-dev@antigravity-dev",
+            "claude plugin prune -y",
+            "claude plugin marketplace remove agent-delegation-mcp",
+        ):
+            self.assertIn(cmd, utext)
+
     def test_skill_token_and_quota_rules(self):
         skill = open(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "SKILL.md"), encoding="utf-8").read()
         loop = open(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "references", "loop.md"),
@@ -122,7 +135,7 @@ class SimulatedDistributionTests(unittest.TestCase):
 
     def test_python_is_stdlib_only(self):
         stdlib = {"argparse", "datetime", "glob", "io", "json", "os", "subprocess", "sys", "time", "collections",
-                  "hashlib", "re", "shlex", "shutil", "tempfile"}
+                  "hashlib", "re", "shlex", "shutil", "tempfile", "winreg"}
         for p in glob.glob(os.path.join(H.PLUGIN_ROOT, "bin", "*.py")):
             tree = ast.parse(open(p, encoding="utf-8").read())
             for node in ast.walk(tree):

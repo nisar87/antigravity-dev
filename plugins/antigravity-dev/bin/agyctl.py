@@ -512,8 +512,13 @@ def cmd_reap(_args):
 import hashlib
 import re
 import shlex
+import glob
 import shutil
 import tempfile
+try:
+    import winreg
+except ImportError:
+    winreg = None
 
 PLUGIN_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 GUARD_SRC = os.path.join(PLUGIN_ROOT, "bin", "agy-guard.exe")
@@ -669,6 +674,45 @@ def guard_dst(args):
     return os.path.join(data_dir(args), "bin", "agy-guard.exe")
 
 
+def _registry_path():
+    if winreg is None or os.environ.get("AGYCTL_NO_REGISTRY_PATH") == "1":
+        return ""
+    parts = []
+    for root, subkey in (
+        (winreg.HKEY_CURRENT_USER, r"Environment"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+    ):
+        try:
+            with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as k:
+                val, _typ = winreg.QueryValueEx(k, "Path")
+                if isinstance(val, str) and val.strip():
+                    parts.append(os.path.expandvars(val))
+        except OSError:
+            pass
+    return os.pathsep.join(parts)
+
+
+def _known_tool_candidates(default_name):
+    localappdata = os.environ.get("LOCALAPPDATA", "")
+    userprofile = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+    pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    winget_links = os.path.join(localappdata, "Microsoft", "WinGet", "Links") if localappdata else ""
+    cands = []
+    if default_name == "agy":
+        if localappdata:
+            cands.append(os.path.join(localappdata, "agy", "bin", "agy.exe"))
+    elif default_name == "uv":
+        if userprofile:
+            cands.append(os.path.join(userprofile, ".local", "bin", "uv.exe"))
+    elif default_name == "git":
+        cands.append(os.path.join(pf, "Git", "cmd", "git.exe"))
+        cands.append(os.path.join(pf86, "Git", "cmd", "git.exe"))
+    if winget_links:
+        cands.append(os.path.join(winget_links, default_name + ".exe"))
+    return cands
+
+
 def tool_cmd(env_name, default_name):
     """Command list for an external tool; env override (tests) may be a .py script."""
     override = os.environ.get(env_name)
@@ -678,10 +722,14 @@ def tool_cmd(env_name, default_name):
     found = shutil.which(default_name)
     if found:
         return [found]
-    if default_name == "agy":
-        cand = os.path.join(os.environ.get("LOCALAPPDATA", ""), "agy", "bin", "agy.exe")
+    for cand in _known_tool_candidates(default_name):
         if os.path.isfile(cand):
             return [cand]
+    reg_path = _registry_path()
+    if reg_path:
+        found = shutil.which(default_name, path=reg_path)
+        if found:
+            return [found]
     return None
 
 
@@ -699,6 +747,24 @@ def run_cmd(cmd, cwd=None, timeout=60, env=None):
 
 def redact_url(url):
     return re.sub(r"//[^/@\s]+@", "//***@", url)
+
+
+def redact_home(text):
+    if not isinstance(text, str):
+        return text
+    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    if home:
+        text = re.sub(re.escape(home), "<home>", text, flags=re.I)
+        alt = home.replace("\\", "/")
+        if alt != home:
+            text = re.sub(re.escape(alt), "<home>", text, flags=re.I)
+    return text
+
+
+def stop_out(obj, rc, next_step):
+    obj["next_step"] = next_step
+    print("Next step: " + next_step, file=sys.stderr)
+    return out(obj, rc)
 
 
 # ------------------------------------------------------------------- paths ---
@@ -974,6 +1040,8 @@ def pool_blocked(q, pool):
 def rank_models(ids, tier, allow_xhigh, excluded, usage=None, display_map=None):
     if tier == "simple":
         order = ["-low", "-medium"]
+    elif tier == "normal":
+        order = ["-medium", "-high"]
     else:
         order = ["-high"] + (["-xhigh"] if allow_xhigh else [])
     prefer = (os.environ.get("AGYCTL_PREFER_FAMILY") or "hydrogen").lower()
@@ -1102,6 +1170,14 @@ def select_model(args):
 def cmd_models(args):
     if getattr(args, "select", False):
         res, rc = select_model(args)
+        if rc == 8:
+            return stop_out(
+                res,
+                rc,
+                "quota blocked until {}. Wait for reset before dispatching again (never use force).".format(
+                    res.get("resume_after_utc") or "reset"
+                ),
+            )
         return out(res, rc)
     if not args.pick and not args.tier:
         ids, display_map, err = list_agy_models_with_names()
@@ -1142,9 +1218,18 @@ def parse_agy_stderr(text, base_time):
         idx = low.find("available models:")
         if idx >= 0:
             for line in text[idx:].splitlines()[1:]:
-                tok = line.strip().lstrip("-* ").split()
-                if tok and re.match(r"^[a-z0-9][a-z0-9.\-_/]*$", tok[0], re.I):
-                    avail.append(tok[0].rstrip(","))
+                s = line.strip().lstrip("-* ").strip().rstrip(",")
+                if not s:
+                    if avail:
+                        break
+                    continue
+                if re.match(r"^[a-z0-9]", s, re.I):
+                    parts = re.split(r"\t+|\s{2,}", s, 1)
+                    tok = parts[0].strip()
+                    if re.match(r"^[a-z0-9][a-z0-9.\-_/]*$", tok, re.I) and "-" in tok:
+                        avail.append(tok)
+                    else:
+                        avail.append(s)
         res["available"] = avail
     return res
 
@@ -1196,9 +1281,11 @@ def cmd_quota_record(args):
         inv.add(res["model"])
         atomic_write_text(invalid_models_path(args), json.dumps(sorted(inv), indent=2))
         ids = res.get("available") or None
-        nxt, _info = pick_model(args, args.tier or "complex", False, ids=ids)
+        nxt, _info = pick_model(args, args.tier or "normal", False, ids=ids)
         if nxt is None and ids:
-            nxt, _info = pick_model(args, args.tier or "complex", False)
+            nxt, _info = pick_model(args, args.tier or "normal", False)
+        if nxt is None:
+            nxt = DEFAULT_LADDER[1]
         res["next_model"] = nxt
     return out(res)
 
@@ -1285,7 +1372,15 @@ def cmd_quota_gate(args):
     else:
         pool = "Gemini Models"
     gate = check_pool_gate(args, cfg, usage, q, pool, model=model)
-    return out(gate, 8 if gate["blocked"] else 0)
+    if gate["blocked"]:
+        return stop_out(
+            gate,
+            8,
+            "quota blocked until {}. Wait for reset before dispatching again (never use force).".format(
+                gate.get("resume_after_utc") or "reset"
+            ),
+        )
+    return out(gate, 0)
 
 
 def cmd_usage_snapshot(args):
@@ -1584,13 +1679,16 @@ def desired_env(args, current_env):
     env = dict(STATIC_ENV)
     env["AGY_BIN"] = guard_dst(args)
     model_note = None
-    picked, info = pick_model(args, "complex")
+    picked, info = pick_model(args, "normal")
     if picked:
         env["AGY_MCP_MODEL"] = picked
     elif current_env.get("AGY_MCP_MODEL"):
         model_note = "agy models unavailable; keeping existing AGY_MCP_MODEL"
     else:
-        model_note = "agy models unavailable; AGY_MCP_MODEL not set ({})".format(info.get("error"))
+        env["AGY_MCP_MODEL"] = DEFAULT_LADDER[1]
+        model_note = "agy models unavailable; defaulting AGY_MCP_MODEL to {} ({})".format(
+            DEFAULT_LADDER[1], info.get("error")
+        )
     return env, model_note
 
 
@@ -1643,12 +1741,48 @@ def cmd_setup(args):
     return out(result)
 
 
+def _candidate_data_dirs(args, sp):
+    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    raw = [
+        os.environ.get("AGYCTL_DATA_DIR"),
+        getattr(args, "data_dir", None),
+        os.environ.get("CLAUDE_PLUGIN_DATA"),
+    ]
+    for cfg_dir in (os.path.dirname(sp), os.path.join(home, ".claude")):
+        if cfg_dir:
+            raw.extend(sorted(glob.glob(os.path.join(cfg_dir, "plugins", "data", "antigravity-dev-*"))))
+    raw.append(os.path.join(home, ".antigravity-dev"))
+    seen = set()
+    cands = []
+    for item in raw:
+        if item and str(item).strip():
+            full = os.path.abspath(str(item).strip())
+            key = os.path.normcase(full)
+            if key not in seen:
+                seen.add(key)
+                cands.append(full)
+    return cands
+
+
 def cmd_uninstall(args):
     sp = settings_path(args)
+    sp_key = os.path.normcase(sp)
+    active_data = data_dir(args)
     mp = manifest_path(args)
     man = read_json(mp, {}) or {}
-    ent = man.get(os.path.normcase(sp))
-    res = {"ok": True, "dry_run": bool(args.dry_run), "settings": sp, "restored": {}, "left_unchanged": {}}
+    ent = man.get(sp_key)
+    if not ent:
+        for cand in _candidate_data_dirs(args, sp):
+            cand_mp = os.path.join(cand, "setup-manifest.json")
+            cand_man = read_json(cand_mp, {}) or {}
+            if sp_key in cand_man:
+                active_data = cand
+                mp = cand_mp
+                man = cand_man
+                ent = man.get(sp_key)
+                break
+    res = {"ok": True, "dry_run": bool(args.dry_run), "settings": sp, "manifest_data_dir": active_data,
+           "restored": {}, "left_unchanged": {}}
     if ent:
         data, existed, err = load_settings_for_edit(sp)
         if err:
@@ -1668,7 +1802,7 @@ def cmd_uninstall(args):
         remove_file = ent.get("file_created") and not data
         if not args.dry_run:
             if existed:
-                bdir = os.path.join(data_dir(args), "backups")
+                bdir = os.path.join(active_data, "backups")
                 os.makedirs(bdir, exist_ok=True)
                 bpath = os.path.join(bdir, "settings-pre-uninstall-{}.json".format(now_utc().strftime("%Y%m%dT%H%M%S%fZ")))
                 shutil.copyfile(sp, bpath)
@@ -1678,14 +1812,14 @@ def cmd_uninstall(args):
                 res["settings_file_removed"] = True
             elif existed:
                 atomic_write_text(sp, json.dumps(data, indent=2) + "\n")
-            del man[os.path.normcase(sp)]
+            del man[sp_key]
             if man:
                 atomic_write_text(mp, json.dumps(man, indent=2))
             elif os.path.isfile(mp):
                 os.unlink(mp)
     else:
         res["note"] = "no setup manifest for this settings file; nothing to restore"
-    gdst = guard_dst(args)
+    gdst = os.path.join(active_data, "bin", "agy-guard.exe")
     if os.path.isfile(gdst) and not args.dry_run and not man:
         try:
             os.unlink(gdst)
@@ -1787,14 +1921,23 @@ def cmd_ensure(args):
         sys.stdout = buf
         try:
             ns = argparse.Namespace(**vars(args))
-            ns.dry_run = False
+            ns.dry_run = True
             rc = cmd_setup(ns)
         finally:
             sys.stdout = old
-        details["setup"] = json.loads(buf.getvalue())
+        plan = json.loads(buf.getvalue())
         if rc != 0:
-            return out({"ok": False, "actions": ["setup_failed"], "details": details}, rc)
-        c = doctor_report(args, True)
+            return out({"ok": False, "actions": ["setup_failed"], "details": {"setup": plan}}, rc)
+        redacted_changes = {
+            k: {"from": redact_home(v.get("from")), "to": redact_home(v.get("to"))}
+            for k, v in (plan.get("env_changes") or {}).items()
+        }
+        actions.append("consent_setup")
+        details["consent_setup"] = {
+            "settings": redact_home(plan.get("settings")),
+            "env_changes": redacted_changes,
+            "guard_copy_needed": bool(plan.get("guard_copy_needed")),
+        }
     if not c["dependency_marketplace_present"]:
         actions.append("consent_add_dependency_marketplace")
         details["dependency_marketplace"] = (
@@ -1803,8 +1946,12 @@ def cmd_ensure(args):
         )
     if not c["agent_delegation_installed"]:
         details["agent_delegation"] = "not found in installed_plugins.json of this config dir"
-    if not c["session"]["AGY_BIN_active"]:
+    if not c["session"]["AGY_BIN_active"] and not missing and not setup_needed:
         actions.append("restart_claude")
+        details["restart_reason"] = (
+            "Claude Code must restart once so PATH changes and the new settings.json env keys "
+            "(including AGY_BIN) take effect."
+        )
     if not actions:
         actions = ["none"]
     return out({"ok": actions == ["none"], "actions": actions, "details": details})
@@ -1878,17 +2025,31 @@ def cmd_install_deps(args):
         ok = ok and rc == 0
     res["ok"] = ok
     if args.yes and ok:
-        res["next"] = "restart Claude Code so PATH changes apply; then run ensure again"
+        resolved = {}
+        for item in plan:
+            p = which_tool(item["tool"])
+            if p:
+                resolved[item["tool"]] = p
+        res["resolved"] = resolved
+        res["next"] = "run setup/ensure, then restart Claude Code once"
     return out(res, 0 if ok else 1)
+
+
+LOGIN_STEPS = (
+    "A new window opens running agy. Sign in with your Google account in the browser it opens, "
+    "close the window, then type: continue"
+)
 
 
 def cmd_login(args):
     cmd = tool_cmd("AGYCTL_AGY", "agy")
     if not cmd:
         return out({"ok": False, "error": "agy not found; run install-deps first"}, 1)
-    res = {"command": cmd, "note": ("agy 1.5.27 has no login subcommand (see `agy --help`); starting agy "
-                                    "interactively in a new console shows its sign-in. Close that window after "
-                                    "signing in, then run ensure again.")}
+    print(LOGIN_STEPS, file=sys.stderr)
+    res = {"command": cmd, "steps": LOGIN_STEPS,
+           "note": ("agy 1.5.27 has no login subcommand (see `agy --help`); starting agy "
+                    "interactively in a new console shows its sign-in. Close that window after "
+                    "signing in, then run ensure again.")}
     if args.dry_run:
         res["dry_run"] = True
         return out(res)
@@ -2182,7 +2343,13 @@ def cmd_finding(args):
             st["requirements"][f["req"]]["verified_revoked_utc"] = t
     if f["reopen_count"] >= LOOP_REOPEN_LIMIT:
         stop(args, proj, st, "loop_detected:" + args.id)
-        return out({"ok": False, "result": "loop_detected", "finding": args.id, "reopen_count": f["reopen_count"]}, 5)
+        return stop_out(
+            {"ok": False, "result": "loop_detected", "finding": args.id, "reopen_count": f["reopen_count"]},
+            5,
+            "finding {} was reopened {} times; explain the blocker and ask the user to change approach.".format(
+                args.id, f["reopen_count"]
+            ),
+        )
     save_state(args, proj, st)
     return out({"ok": True, "finding": args.id, "status": f["status"], "reopen_count": f["reopen_count"]})
 
@@ -2296,7 +2463,11 @@ def cmd_progress(args):
     st["progress"]["checkpoints"] = cps[-20:]
     if reason:
         stop(args, proj, st, "no_progress:" + reason)
-        return out({"ok": False, "result": "no_progress", "reason": reason}, 5)
+        return stop_out(
+            {"ok": False, "result": "no_progress", "reason": reason},
+            5,
+            "no progress ({}); ask the user how to proceed before continuing.".format(reason),
+        )
     save_state(args, proj, st)
     return out({"ok": True, "result": "progress", "delta": fp["delta"][:16]})
 
@@ -2419,12 +2590,12 @@ def cmd_test(args):
     if not getattr(args, "allow_pipe", False):
         reason = lint_test_command(cmdline)
         if reason:
-            return out({
+            return stop_out({
                 "ok": False,
                 "error": "masked-failure lint: " + reason,
                 "command": cmdline,
                 "fix": "Remove the pipe/exit-masking or pass --allow-pipe if intentional (agyctl test already saves the full log and returns the last 30 lines).",
-            }, 9)
+            }, 9, "remove shell pipes or redirection from the test command (or pass --allow-pipe if intentional).")
     logp = os.path.join(wf_dir(proj), "last-test.log") if os.path.isdir(wf_dir(proj)) else None
     t0 = time.monotonic()
     with tempfile.TemporaryFile() as tf:
@@ -2503,7 +2674,9 @@ def summary_lines(args, proj, max_lines=SUMMARY_MAX_LINES):
             L += ["  " + l[:110] for l in hl[-5:]]
     nxt = "resume: quota-gate -> preflight -> brief -> dispatch" if st.get("status") != "stopped" else \
         "stopped: ask the user before continuing (reason above)"
-    if blocked:
+    if integ != "OK":
+        nxt = "TAMPERED: do not trust state.json; compare with the mirror file and ask the user whether to restore or reset"
+    elif blocked:
         nxt = "blocked by quota: do not dispatch before the reset time"
     L.append("Next: " + nxt)
     if len(L) > max_lines:
@@ -2818,7 +2991,12 @@ def cmd_security_check(args):
     res["ok"] = ok
     if not ok:
         res["rule"] = "refuse to dispatch: guard not active, env not scrubbed, or dangerous git config"
-    return out(res, 0 if ok else 9)
+        return stop_out(
+            res,
+            9,
+            "security check failed (restart Claude Code if settings were just updated, or fix the flagged git config) and re-run security-check.",
+        )
+    return out(res, 0)
 
 
 # ------------------------------------------------------------------ parser ---

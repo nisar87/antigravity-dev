@@ -137,6 +137,30 @@ class SimulatedE2ERunnerTests(unittest.TestCase):
             os.environ.clear()
             os.environ.update(old_env)
 
+    def test_login_check_only(self):
+        work = H.new_dir("e2e-login-check")
+        mock_claude, log_path = self._make_mock_claude(work)
+        old_env = os.environ.copy()
+        try:
+            os.environ["AGY_E2E_CLAUDE_BIN"] = mock_claude
+            os.environ["MOCK_CLAUDE_LOG"] = log_path
+            os.environ["MOCK_CLAUDE_NEEDS_LOGIN"] = "1"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = run_e2e.main(["--login-check-only", work])
+            self.assertEqual(rc, 3)
+            self.assertEqual(buf.getvalue().strip(), "NEEDS_LOGIN")
+
+            os.environ.pop("MOCK_CLAUDE_NEEDS_LOGIN", None)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = run_e2e.main(["--login-check-only", work])
+            self.assertEqual(rc, 0)
+            self.assertEqual(buf.getvalue().strip(), "OK")
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+
 
 if __name__ == "__main__":
     unittest.main()
