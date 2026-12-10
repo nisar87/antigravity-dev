@@ -10,7 +10,7 @@ and keep its own configuration intact. Mode reported by `agyctl security-check`:
 | --- | --- | --- |
 | Credential env not inherited | guard builds an allowlisted environment block (`AGY_GUARD_ENV_MODE` != inherit) | `test_guard.test_t2_env_scrub_and_allow`, `test_guard_ext.test_scrub_mode_drops_secrets` (ANTHROPIC_API_KEY and a fake secret absent in the child); handoff: real `agy models` works with the scrubbed env |
 | Whole tree killed on cancel / timeout / guard death | Job Object with KILL_ON_JOB_CLOSE; wall clock `AGY_GUARD_MAX_SECONDS` (default 3900 s) | `test_guard.test_t4/t5`, `test_scenarios.test_hang_timeout_kills_tree`, `test_hang_cancel_kills_tree`, `test_interrupted_crash_and_guard_kill` (tasklist) |
-| One dispatch per workspace | named mutex `Local\AgyGuard-<sha16(lower full cwd)>` (only for `--print` runs) | `test_scenarios.test_duplicate_dispatch_same_workspace_refused`, `test_guard_ext.test_workspace_key_matches_agyctl` |
+| One dispatch per workspace | named mutex `Local\AgyGuard-<sha16(lower full cwd)>` (only for `--print` runs; kernel-global per session, unaffected by MSIX virtualization) | `test_scenarios.test_duplicate_dispatch_same_workspace_refused`, `test_guard_ext.test_workspace_key_matches_agyctl` |
 | Machine-wide parallel limit | named semaphore `Local\AgyGuardParallel`, `AGY_GUARD_MAX_PARALLEL` 1..4 (default 1) | `test_guard_ext.test_parallel_*` |
 | Quota wall respected | `quota-record` parses the 429 text into `quota.json`; `quota-gate` checks `agy usage --json` + 15% reserve + 429 blocks and exits 8; skill forbids `force=True`; the plugin never enables paid overages or changes billing (stderr mentioning "upgrade your subscription" or "overage" is treated purely as a limit) | `test_scenarios.test_quota_exhaustion_blocks_and_auto_unblocks`, e2e quota run |
 | No false completion | VERIFIED only via `verify` (evidence required, refused while findings are open); a new finding revokes it | `test_agyctl_ext.test_verified_only_via_verify`, `test_scenarios.test_incorrect_then_correction` |
@@ -34,6 +34,7 @@ and keep its own configuration intact. Mode reported by `agyctl security-check`:
 | `allowed-tools` breadth | `Bash(python *agyctl.py*)` also matches `python -c "..." agyctl.py`; `Bash(git diff*)` matches `git diff --output=<file>` | skill rules forbid both; a tighter pattern would be `Bash(python "${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py" *)` (open issue) |
 | Low integrity level | rejected: agy then cannot write its own state under `~/.gemini` and hangs (handoff) | - |
 | Code review graph DB (CRG default `.code-review-graph/graph.db`) | storing the DB inside or outside the repo is **NOT isolation** because `agy` runs under the same Windows account and can read/modify either location | supervisor rebuilds/refreshes the graph itself (`agyctl graph refresh`) before audits and treats graph output as a **hint only** |
+| MSIX `%LOCALAPPDATA%` redirection (AUD-15-01) | in the MSIX-packaged Claude desktop app, `%LOCALAPPDATA%` writes are virtualized to `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Local\...`, making state files there invisible to non-packaged processes (e.g., terminal `claude` sessions) | default guard state (`%USERPROFILE%\.antigravity-dev\guard-runs`) and `agyctl` data dir (`%USERPROFILE%\.antigravity-dev\`) avoid `%LOCALAPPDATA%` (not virtualized); `AGY_GUARD_STATE_DIR` / `AGYCTL_DATA_DIR` overrides remain honored; the named mutex (`Local\AgyGuard-*`) is kernel-global per session and unaffected; **migration note:** old state under `%LOCALAPPDATA%\agy-guard` is ignored |
 
 ## Isolation options (investigated, no system changes made)
 
@@ -62,14 +63,13 @@ Until one of these is in place the workflow runs only while the user is present,
 
 ## Leftover from tests (needs an elevated cleanup)
 
-`%LOCALAPPDATA%\antigravity-dev-test\locked-fixture` stays locked on purpose (tests must not need elevation).
-When the tests run from the Claude desktop app (MSIX-packaged) that path is virtualized; physically it is
-`%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\antigravity-dev-test` (see `docs/evidence/hook-real.md`).
-Remove it from an **elevated** PowerShell (outside the app):
+`%USERPROFILE%\.antigravity-dev\test\locked-fixture` stays locked on purpose (tests must not need elevation).
+(Older runs prior to Iteration 15 used `%LOCALAPPDATA%\antigravity-dev-test\locked-fixture`, or
+`%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\antigravity-dev-test` under MSIX; see `docs/evidence/hook-real.md`.)
+Remove it from an **elevated** PowerShell:
 
 ```powershell
-$root = "$env:LOCALAPPDATA\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\antigravity-dev-test"
-if (-not (Test-Path $root)) { $root = "$env:LOCALAPPDATA\antigravity-dev-test" }   # tests run from a normal terminal
+$root = "$env:USERPROFILE\.antigravity-dev\test"
 icacls "$root\locked-fixture" /reset /T /C
 Remove-Item -Recurse -Force $root
 ```

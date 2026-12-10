@@ -110,7 +110,10 @@ class SimulatedSetupTests(unittest.TestCase):
         self.assertEqual(d["data_dir"], os.path.join(self.data, "cli"))
         env.pop("CLAUDE_PLUGIN_DATA")
         rc, d, so, _ = H.run_ctl(["paths"], env)
-        self.assertEqual(d["data_dir"], os.path.join(os.environ["LOCALAPPDATA"], "antigravity-dev"))
+        self.assertEqual(
+            d["data_dir"],
+            os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".antigravity-dev"),
+        )
 
     def test_models_tiers_and_xhigh(self):
         rc, d, so, _ = H.run_ctl(["models", "--tier", "simple"], self.env)

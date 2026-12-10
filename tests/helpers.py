@@ -1,6 +1,6 @@
 """Shared helpers for the antigravity-dev test suites. Stdlib only.
 
-All throwaway state lives under %LOCALAPPDATA%\\antigravity-dev-test\\ .
+All throwaway state lives under %USERPROFILE%\\.antigravity-dev\\test\\ .
 """
 
 import atexit
@@ -18,7 +18,9 @@ PLUGIN_ROOT = os.path.join(REPO_ROOT, "plugins", "antigravity-dev")
 AGYCTL = os.path.join(PLUGIN_ROOT, "bin", "agyctl.py")
 GUARD = os.path.join(PLUGIN_ROOT, "bin", "agy-guard.exe")
 MOCK = os.path.join(PLUGIN_ROOT, "bin", "mock_agy.py")
-TEST_ROOT = os.path.join(os.environ["LOCALAPPDATA"], "antigravity-dev-test")
+TEST_ROOT = os.path.join(
+    os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".antigravity-dev", "test"
+)
 RUN_ROOT = os.path.join(TEST_ROOT, "run-{}".format(uuid.uuid4().hex[:8]))
 LOCK_FIXTURE = os.path.join(TEST_ROOT, "locked-fixture")
 

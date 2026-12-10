@@ -854,11 +854,18 @@ namespace AgyGuard
 
         private static string GetStateFilePath(int guardPid)
         {
+            // Named mutex (Local\AgyGuard-*) is kernel-global per session and unaffected by MSIX virtualization.
+            // Default state dir uses %USERPROFILE%\.antigravity-dev\guard-runs (not virtualized by MSIX, unlike %LOCALAPPDATA%).
+            // Migration note: old state under %LOCALAPPDATA%\agy-guard is ignored.
             string stateDir = Environment.GetEnvironmentVariable("AGY_GUARD_STATE_DIR");
             if (string.IsNullOrEmpty(stateDir) || stateDir.Trim().Length == 0)
             {
-                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                stateDir = Path.Combine(Path.Combine(localAppData, "agy-guard"), "runs");
+                string userProfile = Environment.GetEnvironmentVariable("USERPROFILE");
+                if (string.IsNullOrEmpty(userProfile) || userProfile.Trim().Length == 0)
+                {
+                    userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                }
+                stateDir = Path.Combine(Path.Combine(userProfile, ".antigravity-dev"), "guard-runs");
             }
             else
             {

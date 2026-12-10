@@ -652,7 +652,7 @@ def data_dir(args):
                  os.environ.get("CLAUDE_PLUGIN_DATA")):
         if cand and cand.strip():
             return os.path.abspath(cand.strip())
-    return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "antigravity-dev")
+    return os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".antigravity-dev")
 
 
 def settings_path(args):
@@ -2862,10 +2862,7 @@ def _find_crg_bin(args):
         if os.path.isfile(p):
             return p, None
         return None, f"configured crg_bin not found: {p}"
-    found = shutil.which("code-review-graph") or shutil.which("code-review-graph.exe")
-    if found:
-        return found, None
-    return None, "code-review-graph binary absent"
+    return None, "crg_bin not configured (targeted-search default)"
 
 
 def _run_crg(cmd, timeout):
@@ -2916,6 +2913,97 @@ def _graph_freshness(crg_bin, proj, timeout):
     }
 
 
+_LANG_SYMBOL_PATTERNS = {
+    ".py": [
+        re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    ],
+    ".ts": [
+        re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)"),
+    ],
+    ".tsx": [
+        re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)"),
+    ],
+    ".js": [
+        re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)"),
+    ],
+    ".jsx": [
+        re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)"),
+    ],
+    ".kt": [
+        re.compile(r"^\s*(?:(?:public|private|internal|protected|open|abstract|sealed|data|inline|suspend|override)\s+)*(?:fun|class|interface|object|enum\s+class)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    ],
+    ".kts": [
+        re.compile(r"^\s*(?:(?:public|private|internal|protected|open|abstract|sealed|data|inline|suspend|override)\s+)*(?:fun|class|interface|object|enum\s+class)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+    ],
+    ".cs": [
+        re.compile(r"^\s*(?:(?:public|private|internal|protected|static|abstract|sealed|partial|readonly)\s+)*(?:class|interface|struct|enum|record)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+        re.compile(r"^\s*(?:public|private|internal|protected)\b[^;={]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\("),
+    ],
+}
+_CS_SKIP_WORDS = {"if", "for", "foreach", "while", "switch", "catch", "using", "lock", "return", "new"}
+
+
+def _match_symbol(ext, line):
+    for pat in _LANG_SYMBOL_PATTERNS.get(ext, ()):
+        m = pat.match(line)
+        if m:
+            sym = m.group(1)
+            if ext == ".cs" and sym in _CS_SKIP_WORDS:
+                continue
+            return sym
+    return None
+
+
+def _resolve_diff_base(proj):
+    st = read_json(state_file(proj)) or {}
+    recorded = st.get("last_verified_commit")
+    if isinstance(recorded, str) and recorded.strip():
+        rc_v, _, _ = git(proj, "rev-parse", "--verify", recorded.strip())
+        if rc_v == 0:
+            return recorded.strip()
+    rc_h, _, _ = git(proj, "rev-parse", "--verify", "HEAD")
+    if rc_h != 0:
+        return None
+    _, diff_head, _ = git(proj, "diff", "--stat", "HEAD")
+    if not diff_head.strip():
+        rc_p, _, _ = git(proj, "rev-parse", "--verify", "HEAD~1")
+        if rc_p == 0:
+            return "HEAD~1"
+    return "HEAD"
+
+
+def _extract_changed_symbols(proj, base_ref, max_symbols=20):
+    diff_args = ["diff", "-U0", "--no-color", "--no-ext-diff"] + ([base_ref] if base_ref else [])
+    _, diff_out, _ = git(proj, *diff_args)
+    symbols = []
+    seen = set()
+    cur_ext = ""
+    for line in diff_out.splitlines():
+        if line.startswith("+++ "):
+            rel = line[4:].strip()
+            if rel.startswith("b/"):
+                rel = rel[2:]
+            cur_ext = "" if rel == "/dev/null" else os.path.splitext(rel)[1].lower()
+            continue
+        if not cur_ext or cur_ext not in _LANG_SYMBOL_PATTERNS:
+            continue
+        candidate = None
+        if line.startswith("@@"):
+            m = re.match(r"^@@[^@]+@@\s+(.+)$", line)
+            if m:
+                candidate = m.group(1)
+        elif line.startswith("+"):
+            candidate = line[1:]
+        if candidate:
+            sym = _match_symbol(cur_ext, candidate)
+            if sym and sym not in seen:
+                seen.add(sym)
+                symbols.append(sym)
+                if len(symbols) >= max_symbols:
+                    break
+    return symbols
+
+
 def _targeted_search_context(proj, symbol, max_bytes, reason):
     header = json.dumps({"fallback": "targeted-search", "reason": reason})
     parts = [header]
@@ -2924,9 +3012,11 @@ def _targeted_search_context(proj, symbol, max_bytes, reason):
         parts.append("git skipped: " + "; ".join(bad))
         sys.stdout.write(_cap_bytes("\n".join(parts), max_bytes) + "\n")
         return 0
-    _, diff_stat, _ = git(proj, "diff", "--stat")
+    base_ref = _resolve_diff_base(proj)
+    stat_args = ["diff", "--stat"] + ([base_ref] if base_ref else [])
+    _, diff_stat, _ = git(proj, *stat_args)
     if diff_stat.strip():
-        parts.append("=== git diff --stat ===\n" + diff_stat.strip())
+        parts.append(f"=== git diff --stat ({base_ref or 'working'}) ===\n" + diff_stat.strip())
     if symbol:
         _, grep_out, _ = git(proj, "grep", "-n", "-w", symbol)
         parts.append("=== git grep -n -w " + symbol + " ===\n" + grep_out.strip())
@@ -2937,6 +3027,9 @@ def _targeted_search_context(proj, symbol, max_bytes, reason):
                 with open(fp, encoding="utf-8", errors="replace") as fh:
                     parts.append(f"=== {rel} ===\n" + fh.read())
     else:
+        for sym in _extract_changed_symbols(proj, base_ref):
+            _, grep_out, _ = git(proj, "grep", "-n", "-w", sym)
+            parts.append(f"=== git grep -n -w {sym} ===\n" + (grep_out.strip() or "(no hits)"))
         _, ls_out, _ = git(proj, "status", "--short")
         if ls_out.strip():
             parts.append("=== git status --short ===\n" + ls_out.strip())

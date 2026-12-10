@@ -1,5 +1,5 @@
 r"""SIMULATED (no agy, no Claude): opt-in config lock with real NTFS ACLs on ONE fixed fixture,
-%LOCALAPPDATA%\antigravity-dev-test\locked-fixture, reused across runs. The fixture cannot be removed
+%USERPROFILE%\.antigravity-dev\test\locked-fixture, reused across runs. The fixture cannot be removed
 without elevation; it is a documented leftover (cleanup command: see docs/SECURITY.md)."""
 
 import json

@@ -14,7 +14,7 @@ GUARD_EXE = os.path.join(PLUGIN_ROOT, "bin", "agy-guard.exe")
 BUILD_CMD = os.path.join(PLUGIN_ROOT, "guard", "build.cmd")
 FAKE_AGY = os.path.join(REPO_ROOT, "tests", "fake_agy.py")
 TEST_STATE_ROOT = os.path.join(
-    os.environ.get("LOCALAPPDATA", ""), "agy-guard-test"
+    os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".antigravity-dev", "test", "agy-guard-test"
 )
 TEST_STATE_DIR = os.path.join(TEST_STATE_ROOT, "runs")
 
@@ -387,6 +387,28 @@ class TestAgyGuard(unittest.TestCase):
             check=False,
         )
         self.assertEqual(p2.returncode, 0, p2.stderr)
+
+    def test_default_state_dir_uses_userprofile(self):
+        fake_profile = os.path.join(TEST_STATE_ROOT, "fake-profile-" + str(os.getpid()))
+        os.makedirs(fake_profile, exist_ok=True)
+        try:
+            env = self.make_env()
+            env.pop("AGY_GUARD_STATE_DIR", None)
+            env["USERPROFILE"] = fake_profile
+            res = subprocess.run(
+                [GUARD_EXE, FAKE_AGY, "exit", "0"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            expected_dir = os.path.join(fake_profile, ".antigravity-dev", "guard-runs")
+            files = [f for f in os.listdir(expected_dir) if f.endswith(".json")]
+            self.assertTrue(files, f"expected state file in {expected_dir}")
+        finally:
+            shutil.rmtree(fake_profile, ignore_errors=True)
 
 
 if __name__ == "__main__":

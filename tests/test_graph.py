@@ -107,13 +107,12 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
         self.assertEqual(rc, 0, se)
         self.assertTrue(data["ok"])
 
-    def test_absent_falls_back_to_targeted_search(self):
-        # Keep git on PATH, but ensure no code-review-graph is on PATH
-        clean_path = os.pathsep.join(
-            p for p in os.environ.get("PATH", "").split(os.pathsep)
-            if "crg-trial" not in p.lower()
-        )
-        env = self._env({"PATH": clean_path})
+    def test_absent_uses_targeted_search_even_if_crg_on_path(self):
+        # Even if code-review-graph is on PATH, crg_bin unset defaults to targeted-search
+        bin_dir = H.new_dir("pathbin")
+        with open(os.path.join(bin_dir, "code-review-graph.cmd"), "w", encoding="utf-8") as fh:
+            fh.write(f'@echo off\n"{sys.executable}" "{self.fake_py}" %*\n')
+        env = self._env({"PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")})
         rc_s, st, _so, se = H.run_ctl(["graph", "status", self.proj], env)
         self.assertEqual(rc_s, 0, se)
         self.assertEqual(st["state"], "ABSENT")
@@ -124,7 +123,7 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
         self.assertEqual(rc_c, 0, se)
         first_line = json.loads(so.splitlines()[0])
         self.assertEqual(first_line["fallback"], "targeted-search")
-        self.assertIn("absent", first_line["reason"])
+        self.assertIn("not configured", first_line["reason"])
         self.assertIn("src/caller.py", so)
 
     def test_error_falls_back_to_targeted_search(self):
@@ -181,5 +180,75 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
         self.assertEqual(rc, 0, se)
         body = so.rstrip("\r\n")
         self.assertLessEqual(len(body.encode("utf-8")), 200)
+        self.assertIn("[truncated ", body)
+        self.assertIn(" bytes]", body)
+
+    def test_context_no_symbol_multilang_dirty_and_committed(self):
+        proj = H.new_dir("mlproj")
+        files = {
+            "app.py": "def py_handler():\n    return 1\n",
+            "app_use.py": "from app import py_handler\npy_handler()\n",
+            "svc.ts": "export function tsServe(): number { return 1; }\n",
+            "svc_use.ts": "import { tsServe } from './svc';\ntsServe();\n",
+            "worker.kt": "fun ktWork(): Int = 1\n",
+            "worker_use.kt": "fun main() { ktWork() }\n",
+            "repo.cs": "public class CsRepo {\n    private void SaveItem() {}\n}\n",
+            "repo_use.cs": "class Use { void Run() { new CsRepo(); } }\n",
+        }
+        for name, body in files.items():
+            with open(os.path.join(proj, name), "w", encoding="utf-8") as fh:
+                fh.write(body)
+        for args in (
+            ["init"],
+            ["config", "user.name", "Test"],
+            ["config", "user.email", "test@example.invalid"],
+            ["add", "-A"],
+            ["commit", "-m", "baseline"],
+        ):
+            subprocess.run(["git", "-C", proj] + args, check=True, capture_output=True)
+        verified_sha = subprocess.run(
+            ["git", "-C", proj, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+        # Record last_verified_commit, then make a committed change across py/ts/kt
+        state_dir = os.path.join(proj, ".agent-runs", "antigravity-dev")
+        os.makedirs(state_dir, exist_ok=True)
+        with open(os.path.join(state_dir, "state.json"), "w", encoding="utf-8") as fh:
+            json.dump({"last_verified_commit": verified_sha}, fh)
+        with open(os.path.join(proj, "app.py"), "w", encoding="utf-8") as fh:
+            fh.write("def py_handler():\n    return 2\n\nclass PyExtra:\n    pass\n")
+        with open(os.path.join(proj, "svc.ts"), "w", encoding="utf-8") as fh:
+            fh.write("export function tsServe(): number { return 2; }\nexport interface TsCfg { ok: boolean; }\n")
+        with open(os.path.join(proj, "worker.kt"), "w", encoding="utf-8") as fh:
+            fh.write("fun ktWork(): Int = 2\n")
+        subprocess.run(["git", "-C", proj, "add", "app.py", "svc.ts", "worker.kt"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", proj, "commit", "-m", "edit py ts kt"], check=True, capture_output=True)
+
+        # Also make a dirty change in cs
+        with open(os.path.join(proj, "repo.cs"), "w", encoding="utf-8") as fh:
+            fh.write("public class CsRepo {\n    private void SaveItem() { }\n    internal interface ICsStore {}\n}\n")
+
+        rc, _d, so, se = H.run_ctl(["graph", "context", proj], self._env())
+        self.assertEqual(rc, 0, se)
+        first_line = json.loads(so.splitlines()[0])
+        self.assertEqual(first_line["fallback"], "targeted-search")
+        self.assertIn(f"git diff --stat ({verified_sha})", so)
+        for sym in ("py_handler", "PyExtra", "tsServe", "TsCfg", "ktWork", "CsRepo", "SaveItem", "ICsStore"):
+            self.assertIn(f"=== git grep -n -w {sym} ===", so)
+        self.assertIn("app_use.py:", so)
+        self.assertIn("svc_use.ts:", so)
+        self.assertIn("worker_use.kt:", so)
+        self.assertIn("repo_use.cs:", so)
+
+    def test_targeted_search_truncation_cap(self):
+        with open(os.path.join(self.proj, "src", "def.py"), "w", encoding="utf-8") as fh:
+            fh.write("def target_fn():\n    return 99\n" + "\n".join(f"def extra_{i}(): return {i}" for i in range(15)))
+        rc, _d, so, se = H.run_ctl(
+            ["graph", "context", self.proj, "--max-bytes", "220"],
+            self._env(),
+        )
+        self.assertEqual(rc, 0, se)
+        body = so.rstrip("\r\n")
+        self.assertLessEqual(len(body.encode("utf-8")), 220)
         self.assertIn("[truncated ", body)
         self.assertIn(" bytes]", body)
