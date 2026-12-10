@@ -83,6 +83,9 @@ class SimulatedDistributionTests(unittest.TestCase):
             self.assertNotIn(forbidden, tools)
 
     def test_skill_is_short_and_references_exist(self):
+        skill_path = os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "SKILL.md")
+        full_text = open(skill_path, encoding="utf-8").read()
+        self.assertLessEqual(len(full_text.splitlines()), 80, "SKILL.md must be <= 80 lines")
         fm, body = self.frontmatter()
         self.assertLess(len(body.splitlines()), 120, "keep SKILL.md short; detail goes to references/")
         refs = re.findall(r"references/([\w\-]+\.md)", body)
@@ -91,6 +94,31 @@ class SimulatedDistributionTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "references", r)), r)
         for rule in ("force=True", "security-check", "quota-gate", "verify", "never"):
             self.assertIn(rule, body)
+
+    def test_skill_token_and_quota_rules(self):
+        skill = open(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "SKILL.md"), encoding="utf-8").read()
+        loop = open(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "references", "loop.md"),
+                    encoding="utf-8").read()
+        combined = skill + "\n" + loop
+        for needle in (
+            "audit-pack",
+            "graph context",
+            ">50%",
+            "usage-snapshot",
+            "outcome",
+            "not reasoning",
+            "models --select",
+            "DECISIONS.md",
+            "never re-derive",
+        ):
+            self.assertIn(needle, combined, "missing token/quota rule: " + needle)
+
+    def test_docs_present_and_user_guide_bounded(self):
+        for rel in ("README.md", "docs/USER-GUIDE.md", "docs/SECURITY.md", "docs/RECOVERY.md",
+                    "docs/INTEGRATION-TESTS-PENDING.md", "docs/audit-log.md"):
+            self.assertTrue(os.path.isfile(os.path.join(H.REPO_ROOT, rel)), rel)
+        ug = open(os.path.join(H.REPO_ROOT, "docs", "USER-GUIDE.md"), encoding="utf-8").read()
+        self.assertLessEqual(len(ug.splitlines()), 120, "USER-GUIDE.md must be <= 120 lines")
 
     def test_python_is_stdlib_only(self):
         stdlib = {"argparse", "datetime", "glob", "io", "json", "os", "subprocess", "sys", "time", "collections",

@@ -5,7 +5,7 @@ CTL = `python "${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py" <command> --data-dir "${CLAU
 
 1. Budget: `CTL state <dir>`; if iteration >= budget, stop and ask the user.
 2. Snapshot before: `CTL usage-snapshot <dir> --iteration N --label before`.
-3. Select model: `CTL models --select --category <cat> --complexity simple|normal|complex [--failures F]`.
+3. Select/escalate model ONLY via `CTL models --select --category <cat> --complexity simple|normal|complex [--failures F]`.
    Exit 8 (all candidates blocked) -> stop, report `resume_after_utc`; exit 6 -> no usable model.
 4. Quota gate: `CTL quota-gate --model <picked>` -> exit 8: stop, report `reason` and `resume_after_utc`. Never force.
 5. `CTL preflight` -> exit 3 means a guard/agy process or live run exists: do not dispatch. Use `list_runs`;
@@ -26,9 +26,11 @@ CTL = `python "${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py" <command> --data-dir "${CLAU
     - `CTL reap` and `CTL preflight` (must be clean).
 11. Audit (never trust the report alone):
     - `CTL check-lock <dir>` (if config lock was enabled) before auditing.
-    - `CTL audit-pack <dir> --since <base>`; any alert (PROTECTED_FILE_CHANGED, STATE_TAMPERED, CONFIG_LOCK_BROKEN,
-      GIT_CONFIG_DANGEROUS) is a security incident: stop and tell the user.
-    - Read the report (`report.path`) and the changed files that matter (Read/Grep, `git diff <base> -- <file>`).
+    - `CTL audit-pack <dir> --since <base>` and `CTL graph context <dir> --since <base> --max-bytes 8000` (capped);
+      any alert (PROTECTED_FILE_CHANGED, STATE_TAMPERED, CONFIG_LOCK_BROKEN, GIT_CONFIG_DANGEROUS) is a security
+      incident: stop and tell the user.
+    - Read the report (`report.path`) and only the changed/referenced files (Read/Grep, `git diff <base> -- <file>`).
+      Never read the whole repo unless the diff touches >50% of files.
     - `CTL test <dir>` (runs the detected test command with a timeout). Remember that tests execute developer code.
 12. Findings: each defect -> `CTL finding <dir> --id F<n> --req R<x> --text "..."`; fixed ones -> `--close`.
     Exit 5 (loop_detected, 3rd reopen) -> stop and ask the user.

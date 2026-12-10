@@ -1,7 +1,7 @@
 # Integration tests pending (need real agy and Gemini quota, or user assistance)
 
-Gemini pool resets 2026-12-17 ~00:15 UTC. Every item below is REAL and has NOT been run. Each uses quota; run them
-one at a time, supervised, in a throwaway project under `%LOCALAPPDATA%\antigravity-dev-test\`.
+Gemini quota is now available. Every item below is REAL and has NOT been run unless marked DONE. Each uses quota; run them
+one at a time, supervised, in a throwaway project under `%USERPROFILE%\.antigravity-dev\test\`.
 
 | ID | Test | Pass criteria |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ one at a time, supervised, in a throwaway project under `%LOCALAPPDATA%\antigrav
 | IT-07 | Defect -> correction with the real developer | supervisor finding is fixed in the next iteration; `verify` only after Claude's own test run |
 | IT-08 | Duplicate dispatch with real agy | second dispatch on the same project refused (guard 75 / agent-delegation refusal) |
 | IT-09 | Interrupted Claude session during a real run | close Claude mid-run; guard keeps running (agent-delegation design) or dies with its parent? Record behaviour; new session `summary` + `preflight` + `reap` recover |
-| IT-10 | `agy --sandbox` evaluation | what "terminal restrictions" block (outside-cwd writes? shell?), whether `--print` works with it |
+| IT-10 | `agy --sandbox` evaluation | **DONE by supervisor (2026-12-10)**: see `docs/SECURITY.md` sandbox probe — blocks terminal commands (`Access is denied`) even inside workspace, while file tools still read/wrote outside workspace; not adopted |
 | IT-11 | Real agy sign-in via `agyctl login` | new console opens agy sign-in; afterwards `agy models` succeeds; `ensure` returns `none` (user-assisted) |
 | IT-12 | OS-clean install (Windows Sandbox) | `docs/sandbox-test/STEPS.md` (user-assisted) |
 | IT-13 | Bootstrap without Python | known gap: agyctl needs Python; record what the user sees and whether a PowerShell bootstrap is needed |

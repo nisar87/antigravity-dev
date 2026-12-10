@@ -17,8 +17,8 @@ CLI. A Google account signed in to agy.
 ## Install
 
 ```powershell
+claude plugin marketplace add <path or git URL>
 claude plugin marketplace add artcar12/agent-delegation-mcp
-claude plugin marketplace add <path-or-git-url-of-this-repo>
 claude plugin install antigravity-dev@antigravity-dev
 ```
 

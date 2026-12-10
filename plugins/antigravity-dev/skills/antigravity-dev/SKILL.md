@@ -19,7 +19,9 @@ Use the Bash tool (not PowerShell) and run each CTL or git command on its own: n
 
 - You never edit, create or delete files in the target project: no Edit/Write, no shell redirection, no `git diff --output`, no git write commands. Workflow records change only through CTL (`state`, `finding`, `log`, `verify`, `brief`).
 - Antigravity (`dispatch_agy`) is the only developer. Never use other delegation tools.
-- Never pass `force=True` to dispatch_agy; never change billing or subscriptions; never pick a `-xhigh` model unless the user asks.
+- Never pass `force=True` to dispatch_agy; never change billing or subscriptions. Model selection and escalation follow `CTL models --select` only (never pick `-xhigh` unless the user asks).
+- Routine checks (budget, quota, preflight, audit-pack, progress, summary) run via `CTL` commands, not reasoning.
+- Reuse rule: read `docs/DECISIONS.md` (if present) and `CTL summary <dir>` first; never re-derive verified decisions.
 - Never schedule, loop unattended, or start background or cron work. Work only inside the iteration budget the user approved in this session.
 - Refuse to dispatch when `security-check` exits non-zero (fail safe: guard not active, env not scrubbed, or dangerous git config).
 - A requirement becomes VERIFIED only through `verify`, only with evidence you observed yourself (a test you ran, a diff you read). The developer's report is a claim, never evidence.
@@ -44,10 +46,11 @@ Use the Bash tool (not PowerShell) and run each CTL or git command on its own: n
 
 ## Iteration loop
 
-Follow `references/loop.md` for the exact commands of each step. In short, for N = next iteration:
+Follow `references/loop.md` for every iteration:
 usage-snapshot before -> models --select -> quota-gate -> preflight -> brief -> dispatch_agy -> check_run until finished
--> usage-snapshot after -> quota-record + reap -> audit-pack + targeted reads + test -> finding / progress
--> verify (only on your own evidence) -> outcome -> log -> next.
+-> usage-snapshot after -> quota-record + reap -> audit-pack + graph context (capped; never read the whole repo
+unless diff touches >50% of files) + targeted reads + test -> finding / progress -> verify (own evidence)
+-> outcome -> log -> next.
 
 Stop (and save state with `CTL state <dir> --status stopped --stop-reason ...`) on: budget reached, exit 5
 (loop_detected / no_progress), exit 8 or a recorded quota block (tell the user the exact reset time from
