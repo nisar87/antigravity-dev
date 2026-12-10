@@ -2,7 +2,7 @@
 
 Status: OPEN / IMPLEMENTED / BLOCKED (set by the developer session; IMPLEMENTED only where passing SIMULATED or REAL tests cover the whole requirement, checkpoint 2026-12-10). "Auditor verdict" is filled ONLY by the
 supervisor session. Test names are `file.Class.test` shortened to `file.test`; all tests listed are SIMULATED unless
-marked REAL. Commits: see `docs/DEV-REPORT-1.md`.
+marked REAL. Commits: see `docs/development/DEV-REPORT-1.md`.
 
 ## Earlier requirements (handoff, iterations 1-11)
 

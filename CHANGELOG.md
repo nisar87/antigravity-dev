@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to `antigravity-dev` are documented in this file.
+
+## [0.9.0] - 2026-12-10 (Beta, Supervised Mode)
+
+Initial public beta release of `antigravity-dev` for Windows 10/11.
+
+### Highlights
+- **Supervisor / Developer Split**: Claude Code acts as a read-only supervisor and auditor (planning, briefing, independent testing, verification); Google Antigravity (`agy` via `agent-delegation`) is the sole code-writing developer.
+- **Process & Environment Guard (`agy-guard.exe`)**: C# Windows Job Object (`KILL_ON_JOB_CLOSE`) launcher with scrubbed environment allowlist, wall-clock timeout (`AGY_GUARD_MAX_SECONDS`, exit 124), per-workspace mutex (exit 75), and parallel semaphore (`AGY_GUARD_MAX_PARALLEL`).
+- **Deterministic Control CLI (`agyctl.py`)**: Python 3.12 stdlib-only controller for onboarding (`ensure`, `setup`, `install-deps`, `set-user-env`, `uninstall`), two-pool quota gating (`quota-gate` exit 8 with 15% reserve, `quota-record`, `usage-snapshot`), model tiering (`models --select`), loop/no-progress detection (exit 5), tamper detection, and capped targeted-search audit context (`audit-pack`, `graph`).
+- **Hooks & Skills**: `/antigravity-dev:antigravity-dev` (explicitly invoked, persisted pending requirements across restart, `resume` support), `/antigravity-dev:uninstall`, and `SessionStart`/`PreCompact` hooks scoped strictly to workflow projects.
+- **Security & Limitations**: Supervised mode only (no filesystem isolation; `agy` runs under the same Windows user account). Opt-in `lock-config` / `unlock-config` for tamper-resistant supervisor config.
+- **Documentation & Packaging**: Added `LICENSE` (MIT), `THIRD-PARTY-NOTICES.md`, `README.md`, `docs/EXAMPLE-PROMPTS.md`, `docs/TROUBLESHOOTING.md`, `docs/BENCHMARKS.md`, and release validation tests.

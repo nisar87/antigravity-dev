@@ -1,6 +1,6 @@
 # Decisions
 
-D1-D6 are from the supervisor handoff (`HANDOFF-2026-12-10.md`), restated briefly. D7+ are new in this milestone.
+D1-D6 are from the supervisor handoff (`development/HANDOFF-2026-12-10.md`), restated briefly. D7+ are new in this milestone.
 
 | ID | Decision | Status / note |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ D1-D6 are from the supervisor handoff (`HANDOFF-2026-12-10.md`), restated briefl
 | D14 | Guard mutex/semaphore apply only to `--print` runs (dispatches). `agy -p /usage` quota probes and `agy models` are not serialized | Documented; agent-delegation uses `--print` for dispatch |
 | D15 | Mock backend is run through the real guard (`AGY_GUARD_REAL_AGY=python.exe`, `AGY_GUARD_TARGET_PREFIX="<mock_agy.py>"`), so SIMULATED tests exercise the real launcher | Implemented |
 | D16 | `bin/` kept as specified although `claude plugin validate` warns that claude.ai refuses plugins with files in `bin/` (Claude Code loads it). Moving to `scripts/` is a one-line change if publishing to claude.ai is wanted | Open question for the supervisor |
-| D17 | The legacy workflow-kit (supervisor CLAUDE.md + deny-list settings) is kept under `docs/legacy-workflow-kit/` for reference, not distributed: the plugin never writes a project's CLAUDE.md or `.claude/` | Implemented |
+| D17 | The legacy workflow-kit (supervisor CLAUDE.md + deny-list settings) is kept under `docs/development/legacy-workflow-kit/` for reference, not distributed: the plugin never writes a project's CLAUDE.md or `.claude/` | Implemented |
 | D18 | Structured agy results (`AGY_GUARD_FORCE_JSON=1`, `agyctl run-result --from-run`, token tracking in `state.json` + `model-stats.json`, `quota` and `needs_permission` outcomes excluded from model failure learning). Reimplemented (no copied code) from ideas in **vibecode** (MIT) and **claude-orchestrator** (MIT) | Implemented (`docs/evidence/agy-json-probe.json`) |
 | D19 | Masked-failure lint in `agyctl test` (exit 9 with fix text on pipes into `tail`/`head`/`grep`/`findstr`/`Select-Object` or trailing `\|\| true` / `; exit 0`, unless `--allow-pipe`). Reimplemented (no copied code) from idea in **pragmatic-orchestration** (MIT) | Implemented |
 | D20 | Compaction capsule (`PreCompact` hook + `SessionStart` `compact` matcher running `agyctl hook-pre-compact`, printing `<= 20` lines inside a workflow project, exit 0 on any error). Reimplemented (no copied code) from ideas in **claude-orchestrator** (MIT) and **pragmatic-orchestration** (MIT) | Implemented |

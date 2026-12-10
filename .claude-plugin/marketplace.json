@@ -1,14 +1,20 @@
 {
   "name": "antigravity-dev",
-  "description": "Supervised development workflow: Claude plans and audits, Google Antigravity (agy) implements.",
-  "owner": { "name": "antigravity-dev maintainers" },
+  "description": "Supervised development workflow (beta, supervised mode): Claude plans and audits, Google Antigravity (agy) implements.",
+  "owner": { "name": "antigravity-dev contributors" },
+  "repository": "https://github.com/nisar87/antigravity-dev",
+  "homepage": "https://github.com/nisar87/antigravity-dev",
+  "license": "MIT",
   "allowCrossMarketplaceDependenciesOn": ["agent-delegation-mcp"],
   "plugins": [
     {
       "name": "antigravity-dev",
       "source": "./plugins/antigravity-dev",
-      "description": "Claude as supervisor/auditor, Antigravity (agy) as developer, with a Job-Object process guard, quota gate and loop prevention for Windows.",
-      "version": "0.1.0"
+      "description": "Claude as supervisor/auditor, Antigravity (agy) as developer, with a Job-Object process guard, quota gate and loop prevention for Windows (beta, supervised mode).",
+      "version": "0.9.0",
+      "license": "MIT",
+      "repository": "https://github.com/nisar87/antigravity-dev",
+      "homepage": "https://github.com/nisar87/antigravity-dev"
     }
   ]
 }

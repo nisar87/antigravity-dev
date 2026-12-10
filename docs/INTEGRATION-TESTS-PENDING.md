@@ -1,25 +1,34 @@
-# Integration tests pending (need real agy and Gemini quota, or user assistance)
+# Integration Tests Status (Real `agy` & Sandbox)
 
-Gemini quota is now available. Every item below is REAL and has NOT been run unless marked DONE. Each uses quota; run them
-one at a time, supervised, in a throwaway project under `%USERPROFILE%\.antigravity-dev\test\`.
-Novice-user tests NU-1, NU-2, IT-07, and IT-14 were run in `docs/evidence/real/NU-RESULTS.md` (note: when measuring `claude -p --continue`, `stream-json` `total_cost_usd` is cumulative for the resumed conversation, so take the delta).
+Real integration tests are run one at a time, supervised, in a throwaway project under `%USERPROFILE%\.antigravity-dev\test\`.
+Note: when measuring `claude -p --continue`, `stream-json` `total_cost_usd` is cumulative for the resumed conversation, so take the delta (`docs/evidence/real/NU-RESULTS.md`).
+
+## Completed (DONE — Real)
+
+| ID | Test | Evidence |
+| --- | --- | --- |
+| NU-1 (install) | Clean-config 3-command install + `agent-delegation` auto-dependency | **DONE (real, `docs/evidence/real/NU-RESULTS.md`)**: rc 0, both plugins enabled |
+| NU-2 | Normal Claude session in plain non-workflow directory | **DONE (real, `docs/evidence/real/NU-RESULTS.md`)**: hook silent, 0 dispatches (`$0.004`) |
+| LC | Lifecycle uninstall + `prune -y` + marketplace removal | **DONE (real, `docs/evidence/real/NU-RESULTS.md`)**: clean removal (`P-5` fixed in Iteration 18) |
+| IT-03 | Real cancel of `agy` via guard | **DONE (real, `docs/evidence/real/IT-RESULTS.md`)**: `agyctl cancel <run_id>` -> 4 PIDs killed, 0 leftovers |
+| IT-04 | Real wall-clock timeout | **DONE (real, `docs/evidence/real/IT-RESULTS.md`)**: `AGY_GUARD_MAX_SECONDS=45` -> exit 124 after 45.2 s, tree killed |
+| IT-05 | Model discovery/fallback against real IDs | **DONE (real, `docs/evidence/real/IT-RESULTS.md`)**: wrong `--model` -> `invalid_model` + `next_model` (`D-2`/`D-4` fixed in Iteration 17) |
+| IT-07 | Defect -> correction with real developer | **DONE (real, `docs/evidence/real/NU-RESULTS.md`)**: seeded defect detected by supervisor, reopened R2/R3, fixed by `agy`, re-verified |
+| IT-08 | Duplicate dispatch with real `agy` | **DONE (real, `docs/evidence/real/IT-RESULTS.md`)**: second dispatch exited 75 in 0.1 s without starting `agy` |
+| IT-10 | `agy --sandbox` evaluation | **DONE by supervisor (2026-12-10, `docs/SECURITY.md`)**: blocks terminal commands while file tools still read/wrote outside workspace; not adopted |
+| IT-14 | SessionStart hook on a real resume | **DONE (real, `docs/evidence/real/NU-RESULTS.md`)**: `[antigravity-dev]` summary in workflow project; silent in plain dir |
+
+## Pending (Real / User-Assisted)
 
 | ID | Test | Pass criteria |
 | --- | --- | --- |
-| IT-01 | Real dispatch via guard: `dispatch_agy` with `AGY_BIN=<data_dir>\bin\agy-guard.exe`, tiny task | run finishes, file written, guard state file `exited 0`, no leftover agy.exe (tasklist) |
-| IT-02 | Real 429 through the guard (when exhausted) | stderr has the real text; `quota-record --from-run` stores the reset; `quota-gate` exits 8; agent-delegation ledger also notes the limit via `AGY_MCP_FATAL_PATTERNS` (next dispatch refused without force) |
-| IT-03 | Real cancel of agy via guard | **DONE (real, see `docs/evidence/real/IT-RESULTS.md` and `docs/evidence/real/raw/`)**: `agyctl cancel <run_id>` -> 4 PIDs killed, `remaining_pids:[]`, no leftover agy/count.py |
-| IT-04 | Real wall-clock timeout | **DONE (real, see `docs/evidence/real/IT-RESULTS.md` and `docs/evidence/real/raw/`)**: `AGY_GUARD_MAX_SECONDS=45` -> exit 124 after 45.2 s, tree terminated, 0 leftover agy/count.py |
-| IT-05 | Model discovery/fallback against real ids | **DONE (real, see `docs/evidence/real/IT-RESULTS.md` and `docs/evidence/real/raw/`)**: deliberately wrong `--model` gave real "invalid model selection" text, `quota-record` returned `event: invalid_model` and `next_model` (D-2/D-4 fixed in Iteration 17) |
-| IT-06 | Full real cycle in a fresh project | `/antigravity-dev:antigravity-dev` from scratch: ensure -> init -> 2 iterations -> verify; transcript saved |
-| IT-07 | Defect -> correction with the real developer | **DONE (real, see `docs/evidence/real/NU-RESULTS.md`)**: seeded defect detected by supervisor's own `CTL test`, reopened R2/R3, fixed by agy `96bbb11`, re-verified |
-| IT-08 | Duplicate dispatch with real agy | **DONE (real, see `docs/evidence/real/IT-RESULTS.md` and `docs/evidence/real/raw/`)**: second dispatch on same or other workspace (parallel=1) exited 75 in 0.1 s without starting agy |
-| IT-09 | Interrupted Claude session during a real run | close Claude mid-run; guard keeps running (agent-delegation design) or dies with its parent? Record behaviour; new session `summary` + `preflight` + `reap` recover |
-| IT-10 | `agy --sandbox` evaluation | **DONE by supervisor (2026-12-10)**: see `docs/SECURITY.md` sandbox probe — blocks terminal commands (`Access is denied`) even inside workspace, while file tools still read/wrote outside workspace; not adopted |
-| IT-11 | Real agy sign-in via `agyctl login` | new console opens agy sign-in; afterwards `agy models` succeeds; `ensure` returns `none` (user-assisted) |
+| P-1 / P-2 re-test | Real re-test of Iteration 18 onboarding/restart fixes | `R-09` re-verified: `HKCU\Environment` override consent (`set-user-env`) + persisted requirements + `/antigravity-dev:antigravity-dev resume` after restart |
+| IT-02 | Real 429 through the guard (when quota exhausted) | stderr parsed by `quota-record --from-run`, `quota-gate` exits 8 until `reset_utc` |
+| IT-09 | Interrupted Claude session during a real run | Close Claude mid-run; record guard behaviour; new session `summary` + `preflight` + `reap` recover |
+| IT-11 | Real `agy` sign-in from scratch via `agyctl login` | New console opens `agy` sign-in; afterwards `agy models` succeeds; `ensure` returns `none` (user-assisted) |
 | IT-12 | OS-clean install (Windows Sandbox) | `docs/sandbox-test/STEPS.md` (user-assisted) |
-| IT-13 | Bootstrap without Python | known gap: agyctl needs Python; record what the user sees and whether a PowerShell bootstrap is needed |
-| IT-14 | SessionStart hook on a real resume | **DONE (real, see `docs/evidence/real/NU-RESULTS.md`)**: `claude --continue` inside a workflow project showed the `[antigravity-dev]` summary; plain dir was silent |
+| IT-13 | Bootstrap without Python (Windows Sandbox) | Record what the user sees when Python is missing and whether a PowerShell bootstrap is needed |
 | IT-15 | Elevated `unlock-config` | UAC prompt, `icacls /reset` succeeds, `check-lock` reports unlocked |
-| IT-16 | Real `install-deps --yes` | in the sandbox only: winget publisher check against real `winget show` output, installs succeed |
-| IT-17 | Parallel dispatch with worktrees | `AGY_GUARD_MAX_PARALLEL=2`, two worktrees, quota-gate before each, both audited |
+| IT-16 | Real `install-deps --yes` (Windows Sandbox) | Winget publisher check against real `winget show` output, installs succeed |
+| IT-17 | Parallel dispatch with worktrees | `AGY_GUARD_MAX_PARALLEL=2`, two worktrees, `quota-gate` before each, both audited |
+| Medium project | Medium-size real project benchmark | End-to-end cost, duration, and quota consumption on a multi-module repo (`docs/BENCHMARKS.md`) |

@@ -34,6 +34,7 @@ class SimulatedDistributionTests(unittest.TestCase):
                 text = raw.decode("utf-16-le", "ignore") + raw[1:].decode("utf-16-le", "ignore") + raw.decode("latin-1")
             else:
                 text = raw.decode("utf-8", "replace")
+            text = text.replace("https://github.com/nisar87/antigravity-dev", "")
             for n in needles:
                 if n.lower() in text.lower():
                     bad.append((os.path.relpath(p, H.REPO_ROOT), n))
@@ -153,7 +154,7 @@ class SimulatedDistributionTests(unittest.TestCase):
 
     def test_docs_present_and_user_guide_bounded(self):
         for rel in ("README.md", "docs/USER-GUIDE.md", "docs/SECURITY.md", "docs/RECOVERY.md",
-                    "docs/INTEGRATION-TESTS-PENDING.md", "docs/audit-log.md"):
+                    "docs/INTEGRATION-TESTS-PENDING.md", "docs/development/audit-log.md"):
             self.assertTrue(os.path.isfile(os.path.join(H.REPO_ROOT, rel)), rel)
         ug = open(os.path.join(H.REPO_ROOT, "docs", "USER-GUIDE.md"), encoding="utf-8").read()
         self.assertLessEqual(len(ug.splitlines()), 120, "USER-GUIDE.md must be <= 120 lines")

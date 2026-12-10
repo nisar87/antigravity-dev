@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.code-review-graph/
+# Note: .agent-runs/ is ignored in target user/test projects (created by agyctl init-project),
+# not here (docs/evidence/ contains captured evidence if needed).
+.agent-runs/

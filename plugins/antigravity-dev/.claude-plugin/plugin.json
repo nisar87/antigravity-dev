@@ -1,9 +1,11 @@
 {
   "name": "antigravity-dev",
-  "version": "0.1.0",
-  "description": "Claude as supervisor/auditor, Google Antigravity (agy) as sole developer. Windows process guard, quota gate, loop and false-completion prevention. Requires the agent-delegation plugin (marketplace agent-delegation-mcp, GitHub artcar12/agent-delegation-mcp).",
-  "author": { "name": "antigravity-dev maintainers" },
+  "version": "0.9.0",
+  "description": "Claude as supervisor/auditor, Google Antigravity (agy) as sole developer (beta, supervised mode). Windows process guard, quota gate, loop and false-completion prevention. Requires the agent-delegation plugin (marketplace agent-delegation-mcp, GitHub artcar12/agent-delegation-mcp).",
+  "author": { "name": "antigravity-dev contributors" },
   "license": "MIT",
+  "repository": "https://github.com/nisar87/antigravity-dev",
+  "homepage": "https://github.com/nisar87/antigravity-dev",
   "keywords": ["antigravity", "agy", "supervisor", "audit", "delegation", "windows"],
   "dependencies": ["agent-delegation@agent-delegation-mcp"]
 }
