@@ -1,0 +1,8 @@
+
+HKEY_CURRENT_USER\Environment
+    AGY_BIN    REG_SZ    <home>\AppData\Local\agy\bin\agy.exe
+
+
+HKEY_CURRENT_USER\Environment
+    MCP_TIMEOUT    REG_SZ    180000
+

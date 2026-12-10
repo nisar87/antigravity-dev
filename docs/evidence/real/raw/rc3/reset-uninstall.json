@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "dry_run": false,
+  "settings": "<home>\\.antigravity-dev\\test\\nu\\cfg\\settings.json",
+  "manifest_data_dir": "<home>\\.antigravity-dev\\test\\nu\\cfg\\plugins\\data\\antigravity-dev-antigravity-dev",
+  "restored": {
+    "AGENT_MCP_QUOTA_CHECK_TIMEOUT": "<removed>",
+    "MCP_TIMEOUT": "<removed>",
+    "AGY_MCP_FATAL_PATTERNS": "<removed>",
+    "AGY_GUARD_FORCE_JSON": "<removed>",
+    "AGY_BIN": "<removed>",
+    "AGY_MCP_MODEL": "<removed>"
+  },
+  "left_unchanged": {},
+  "hkcu_restored": {},
+  "hkcu_left_unchanged": {},
+  "backup": "<home>\\.antigravity-dev\\test\\nu\\cfg\\plugins\\data\\antigravity-dev-antigravity-dev\\backups\\settings-pre-uninstall-20261210T171735886369Z.json",
+  "guard_removed": "<home>\\.antigravity-dev\\test\\nu\\cfg\\plugins\\data\\antigravity-dev-antigravity-dev\\bin\\agy-guard.exe"
+}
