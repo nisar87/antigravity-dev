@@ -619,7 +619,7 @@ def settings_path(args):
             return os.path.abspath(cand.strip())
     cfg = os.environ.get("CLAUDE_CONFIG_DIR")
     if cfg and cfg.strip():
-        return os.path.join(cfg.strip(), "settings.json")
+        return os.path.abspath(os.path.join(cfg.strip(), "settings.json"))
     return os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".claude", "settings.json")
 
 
@@ -1019,7 +1019,10 @@ def cmd_uninstall(args):
             elif existed:
                 atomic_write_text(sp, json.dumps(data, indent=2) + "\n")
             del man[os.path.normcase(sp)]
-            atomic_write_text(mp, json.dumps(man, indent=2))
+            if man:
+                atomic_write_text(mp, json.dumps(man, indent=2))
+            elif os.path.isfile(mp):
+                os.unlink(mp)
     else:
         res["note"] = "no setup manifest for this settings file; nothing to restore"
     gdst = guard_dst(args)
@@ -1027,6 +1030,10 @@ def cmd_uninstall(args):
         try:
             os.unlink(gdst)
             res["guard_removed"] = gdst
+            try:
+                os.rmdir(os.path.dirname(gdst))
+            except OSError:
+                pass
         except OSError as exc:
             res["guard_remove_error"] = str(exc)
     return out(res)

@@ -1,0 +1,19 @@
+<Configuration>
+  <!-- Edit HostFolder to the absolute path of your antigravity-dev-plugin checkout before opening. -->
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\path\to\antigravity-dev-plugin</HostFolder>
+      <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\antigravity-dev-plugin</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <Networking>Enable</Networking>
+  <ClipboardRedirection>Enable</ClipboardRedirection>
+  <AudioInput>Disable</AudioInput>
+  <VideoInput>Disable</VideoInput>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <MemoryInMB>8192</MemoryInMB>
+  <LogonCommand>
+    <Command>explorer.exe C:\Users\WDAGUtilityAccount\Desktop\antigravity-dev-plugin</Command>
+  </LogonCommand>
+</Configuration>

@@ -95,9 +95,12 @@ def next_invocation(cwd):
 
 
 def report_path(cwd, prompt):
-    m = re.search(r"([\w./\\-]*iteration\d+-report\.md)", prompt or "")
-    rel = m.group(1) if m else ".agent-runs/report.md"
-    p = rel if os.path.isabs(rel) else os.path.join(cwd, rel)
+    """iterationN-report.md (or the brief name iterationN-brief.md) in the prompt selects N."""
+    m = re.search(r"iteration(\d+)-(?:report|brief)\.md", prompt or "")
+    if m:
+        p = os.path.join(cwd, ".agent-runs", "antigravity-dev", "iteration{}-report.md".format(m.group(1)))
+    else:
+        p = os.path.join(cwd, ".agent-runs", "report.md")
     os.makedirs(os.path.dirname(p), exist_ok=True)
     return p
 
@@ -195,6 +198,11 @@ def main():
             print("{}\t{}".format(mid, name))
         return 0
     if "--print" in args or "-p" in args:
+        if (opt(args, "-p") or opt(args, "--print")) == "/usage":
+            # agent-delegation's quota probe: answered without consuming a scenario step
+            log(cwd, {"usage_probe": True})
+            print("usage unavailable (mock agy)", file=sys.stderr)
+            return 1
         return run_print(args, cwd, scn)
     print("mock agy: unsupported invocation " + json.dumps(args), file=sys.stderr)
     return 2
