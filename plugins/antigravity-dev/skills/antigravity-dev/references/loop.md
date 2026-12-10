@@ -15,6 +15,7 @@ CTL = `python "${CLAUDE_PLUGIN_ROOT}/tools/agyctl.py" <command> --data-dir "${CL
    The brief file is written for you; keep `--extra` short and concrete.
 8. `dispatch_agy(prompt="Read and follow the brief at <brief_path>. Working directory: <dir>. Do not touch anything outside it.",
    model=<picked>, cwd=<dir>, wait_seconds=60, timeout_seconds=3600)`. Always pass `model=<picked>` explicitly on every `dispatch_agy` call (do not rely on the `AGY_MCP_MODEL` fallback). Never pass force.
+   Immediately after EVERY `dispatch_agy` (before anything else), run `CTL verify-run <run_id>`. On exit 9 (guard bypassed), call `cancel_run(run_id)` too and stop (restart Claude Code and run `/antigravity-dev:antigravity-dev resume`).
    `CTL state <dir> --last-run <run_id>`.
 9. Follow with `check_run(run_id)` until it is finished (space checks out; do not spin). If the user wants to stop,
    use `CTL cancel <run_id>` (cancel_run does not kill processes on Windows in agent-delegation 1.13.2).
@@ -22,11 +23,11 @@ CTL = `python "${CLAUDE_PLUGIN_ROOT}/tools/agyctl.py" <command> --data-dir "${CL
     - `CTL usage-snapshot <dir> --iteration N --label after`
     - `CTL quota-record --from-run <run_id>`:
       - `quota_exhausted` -> stop (state is saved); tell the user `reset_utc`. Never act on upgrade/overage text.
-      - `invalid_model` -> re-dispatch ONCE with `next_model`; record the change with `CTL log <dir> --kind decision`.
+      - `invalid_model` -> re-dispatch ONCE with `next_model`; record the change with `CTL log <dir> --kind decision --text "..."`.
     - `CTL reap` and `CTL preflight` (must be clean).
 11. Audit (never trust the report alone):
     - `CTL check-lock <dir>` (if config lock was enabled) before auditing.
-    - `CTL audit-pack <dir> --since <base>` and `CTL graph context <dir> --since <base> --max-bytes 8000` (capped);
+    - `CTL audit-pack <dir> --since <base>` and `CTL graph context <dir> [--symbol <name>] [--max-bytes 8000]` (capped);
       any alert (PROTECTED_FILE_CHANGED, STATE_TAMPERED, CONFIG_LOCK_BROKEN, GIT_CONFIG_DANGEROUS) is a security
       incident: stop and tell the user.
     - Read the report (`report.path`) and only the changed/referenced files (Read/Grep, `git diff <base> -- <file>`).

@@ -75,3 +75,17 @@ Symptom -> cause -> fix reference for `antigravity-dev` on Windows 10/11.
 ### 14. MSIX-virtualized `%LOCALAPPDATA%`
 - **Cause:** The MSIX-packaged Claude Desktop app virtualizes `%LOCALAPPDATA%` writes to `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Local\...`, hiding them from non-packaged terminal processes.
 - **Fix:** By design, `agyctl` and `agy-guard.exe` store state under `%USERPROFILE%\.antigravity-dev\` (not virtualized) and use kernel-global named mutexes (`Local\AgyGuard-*`). Do not override `AGY_GUARD_STATE_DIR` or `AGYCTL_DATA_DIR` into `%LOCALAPPDATA%` if mixing Desktop and terminal sessions.
+
+### 15. Guard bypassed (exit 9 from verify-run)
+- **Cause:** The `agent-delegation` MCP server was started before `setup` wrote `AGY_BIN` to `settings.json`, so `dispatch_agy` launched `agy.exe` directly instead of `agy-guard.exe`. `agyctl verify-run <run_id>` detected `argv[0]` was not `agy-guard.exe`, tree-killed the run's PID, and marked the iteration `blocked`.
+- **Fix:** Restart Claude Code (so the MCP server picks up the new `settings.json` environment) and run:
+  ```text
+  /antigravity-dev:antigravity-dev resume
+  ```
+
+### 16. Permission denied after answering `"yes"` (`--continue "yes"`)
+- **Cause:** Answering a confirmation in a separate follow-up message (or `claude -p --continue "yes"`) runs outside the skill turn, so the skill's `allowed-tools` are not active.
+- **Fix:** Answer interactive prompts via `AskUserQuestion` in the same turn, pre-approve consents in `claude -p` command text, or re-invoke the skill with:
+  ```text
+  /antigravity-dev:antigravity-dev resume yes
+  ```

@@ -73,7 +73,7 @@ class SimulatedDistributionTests(unittest.TestCase):
         self.assertIn("argument-hint:", fm)
         tools_line = [l for l in fm.splitlines() if l.startswith("allowed-tools:")][0]
         tools = tools_line.split(":", 1)[1].strip()
-        allowed = {"Read", "Grep", "Glob", "Bash(python *agyctl.py*)", "PowerShell(python *agyctl.py*)",
+        allowed = {"Read", "Grep", "Glob", "AskUserQuestion", "Bash(python *agyctl.py*)", "PowerShell(python *agyctl.py*)",
                    "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)",
                    "Bash(git rev-parse*)", "Bash(git ls-files*)"}
         for t in ("dispatch_agy", "check_run", "cancel_run", "list_runs", "quota_status", "delegation_status"):

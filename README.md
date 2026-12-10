@@ -52,6 +52,8 @@ On first run, `agyctl ensure` checks prerequisites and asks **only** for what is
    /antigravity-dev:antigravity-dev resume
    ```
 5. Confirm project initialization (`.agent-runs/antigravity-dev/`), requirements (`R1..Rn`), and iteration budget (default 5) in one question.
+   - **Interactive Claude Code:** answer the in-turn prompt (`AskUserQuestion`) directly so the skill's `allowed-tools` stay active.
+   - **If you answered in a later message (or `claude -p`):** plain follow-up messages lose the skill's `allowed-tools`; pre-approve in the slash command text, or re-invoke with `/antigravity-dev:antigravity-dev resume yes`.
 
 ## How a Cycle Works
 

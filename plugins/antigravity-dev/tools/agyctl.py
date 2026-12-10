@@ -103,6 +103,14 @@ def is_agy_guard(proc):
     return proc["name"].lower() == "agy-guard.exe"
 
 
+def is_agy_mcp_server(proc):
+    name = (proc.get("name") or "").lower()
+    if name in ("agy.exe", "agy-guard.exe"):
+        return False
+    cmd = (proc.get("command_line") or "").lower()
+    return ("agy_mcp_server" in cmd) or ("agent-delegation" in cmd and "agy" in cmd)
+
+
 def is_target_root(proc):
     return is_plugin_agy(proc) or is_agy_guard(proc)
 
@@ -229,7 +237,7 @@ def cmd_procs(_args):
     return 0
 
 
-def cmd_preflight(_args):
+def cmd_preflight(args):
     procs = list_processes()
     by_pid, children_by_ppid = build_process_index(procs)
     guards = [
@@ -295,15 +303,24 @@ def cmd_preflight(_args):
                         "reason": reason,
                     }
                 )
-    ok = (not guards) and (not plugin_agy) and (not live_records)
-    out = {
+    sp = settings_path(args)
+    sp_data = read_json(sp, {}) or {}
+    sp_env = (sp_data.get("env") or {}) if isinstance(sp_data, dict) else {}
+    has_managed = any(k in sp_env for k in MANAGED_ENV_KEYS)
+    stale_mcp = find_stale_mcp_servers(args, procs=procs, sp=sp, has_managed_keys=has_managed)
+    ok = (not guards) and (not plugin_agy) and (not live_records) and (not stale_mcp)
+    out_obj = {
         "ok": ok,
         "agy_guards": guards,
         "plugin_agy": plugin_agy,
         "live_run_records": live_records,
         "stale_run_records": stale_records,
+        "stale_mcp_servers": stale_mcp,
     }
-    print(json.dumps(out, indent=2))
+    if stale_mcp:
+        out_obj["action"] = "restart_claude"
+        out_obj["restart_reason"] = "MCP server started before setup"
+    print(json.dumps(out_obj, indent=2))
     return 0 if ok else 3
 
 
@@ -710,6 +727,113 @@ def settings_path(args):
     if cfg and cfg.strip():
         return os.path.abspath(os.path.join(cfg.strip(), "settings.json"))
     return os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".claude", "settings.json")
+
+
+def session_timing_path(args):
+    return os.path.join(data_dir(args), "session-timing.json")
+
+
+def _update_session_timing(args, **updates):
+    path = session_timing_path(args)
+    os.makedirs(data_dir(args), exist_ok=True)
+    cur = read_json(path, {}) or {}
+    if not isinstance(cur, dict):
+        cur = {}
+    cur.update(updates)
+    atomic_write_text(path, json.dumps(cur, indent=2))
+    return cur
+
+
+def _setup_ref_timestamp(args, sp=None, has_managed_keys=False):
+    timing = read_json(session_timing_path(args), {}) or {}
+    setup_ts = parse_iso_utc(timing.get("setup_utc"))
+    if setup_ts is not None:
+        return setup_ts
+    if sp and has_managed_keys and os.path.isfile(sp):
+        try:
+            return os.path.getmtime(sp)
+        except OSError:
+            pass
+    return None
+
+
+def find_stale_mcp_servers(args, procs=None, sp=None, has_managed_keys=False):
+    ref_ts = _setup_ref_timestamp(args, sp=sp, has_managed_keys=has_managed_keys)
+    if ref_ts is None:
+        return []
+    if procs is None:
+        try:
+            procs = list_processes()
+        except Exception:
+            return []
+    stale = []
+    for p in procs:
+        if not is_agy_mcp_server(p):
+            continue
+        cts = p.get("creation_ts")
+        if cts is not None and cts < ref_ts:
+            stale.append({
+                "pid": p["pid"],
+                "name": p["name"],
+                "creation_date": p["creation_date"],
+                "command_line": redact_home(p["command_line"]),
+            })
+    return stale
+
+
+def cmd_verify_run(args):
+    path = resolve_record_path(args.run_id)
+    if not os.path.isfile(path):
+        return out({"ok": False, "error": "run record not found", "run_id": args.run_id, "path": redact_home(path)}, 1)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except Exception as exc:
+        return out({"ok": False, "error": "failed to read run record: {}".format(exc), "run_id": args.run_id}, 1)
+
+    argv = rec.get("argv")
+    argv0 = argv[0] if isinstance(argv, list) and argv else ""
+    basename = os.path.basename(str(argv0)).lower()
+    run_id = rec.get("run_id") or args.run_id
+    if basename == "agy-guard.exe":
+        return out({"ok": True, "run_id": run_id, "argv0": redact_home(str(argv0)), "guard_active": True}, 0)
+
+    pid = rec.get("pid")
+    cancel_res = None
+    if isinstance(pid, int):
+        procs = list_processes()
+        by_pid, children_by_ppid = build_process_index(procs)
+        cancel_res = cancel_single_pid(pid, procs, by_pid, children_by_ppid)
+
+    proj_candidate = args.project_dir or rec.get("cwd") or os.getcwd()
+    proj = find_workflow_root(proj_candidate) if proj_candidate else None
+    blocked_proj = None
+    msg = (
+        "Guard bypassed: the agent-delegation server was started before setup. "
+        "Restart Claude Code and run /antigravity-dev:antigravity-dev resume."
+    )
+    if proj and os.path.isfile(state_file(proj)):
+        st = load_state(proj)
+        st["status"] = "blocked"
+        st["stop_reason"] = msg
+        save_state(args, proj, st)
+        append_md(
+            proj,
+            "HISTORY.md",
+            "- {} iteration {}: BLOCKED ({})".format(iso(now_utc()), st["iteration"], msg),
+        )
+        blocked_proj = proj
+
+    res = {
+        "ok": False,
+        "guard_active": False,
+        "run_id": run_id,
+        "argv0": redact_home(str(argv0)),
+        "cancel": cancel_res,
+        "project_blocked": blocked_proj,
+        "error": msg,
+    }
+    return stop_out(res, 9, msg)
 
 
 def guard_dst(args):
@@ -2038,6 +2162,7 @@ def cmd_setup(args):
         atomic_write_text(sp, json.dumps(data, indent=2) + "\n")
     if guard_change or changes:
         atomic_write_text(mp, json.dumps(man, indent=2))
+        _update_session_timing(args, setup_utc=iso(now_utc()))
     result["restart_required"] = bool(changes)
     return out(result)
 
@@ -2331,11 +2456,28 @@ def cmd_ensure(args):
 
     env_blocked = bool(hklm_conflicts or hkcu_conflicts or parent_conflicts)
     lr_path = os.path.join(data_dir(args), "last-restart.json")
-    if not c["session"]["AGY_BIN_active"] and not missing and not setup_needed and not env_blocked:
-        reason = (
-            "Claude Code must restart once so PATH changes and the new settings.json env keys "
-            "(including AGY_BIN) take effect. After restarting, run: /antigravity-dev:antigravity-dev resume"
-        )
+    timing = read_json(session_timing_path(args), {}) or {}
+    setup_ts = parse_iso_utc(timing.get("setup_utc"))
+    session_start_ts = parse_iso_utc(timing.get("session_start_utc"))
+    setup_in_this_session = (
+        setup_ts is not None
+        and session_start_ts is not None
+        and setup_ts > session_start_ts
+    )
+    has_managed_keys = bool(c["settings"]["agy_bin_is_guard"] or any(c["settings"]["managed_keys_present"].values()))
+    stale_mcp = find_stale_mcp_servers(args, sp=settings_path(args), has_managed_keys=has_managed_keys)
+    restart_reason = None
+    if not missing and not setup_needed and not env_blocked:
+        if stale_mcp:
+            restart_reason = "MCP server started before setup"
+            details["stale_mcp_servers"] = stale_mcp
+        elif setup_in_this_session or not c["session"]["AGY_BIN_active"]:
+            restart_reason = (
+                "Claude Code must restart once so PATH changes and the new settings.json env keys "
+                "(including AGY_BIN) take effect. After restarting, run: /antigravity-dev:antigravity-dev resume"
+            )
+    if restart_reason:
+        reason = restart_reason
         env_snap = {
             "environ": {k: os.environ.get(k) for k in MANAGED_ENV_KEYS},
             "settings": {k: settings_env.get(k) for k in MANAGED_ENV_KEYS},
@@ -3198,11 +3340,14 @@ def cmd_hook_pre_compact(args):
 def cmd_hook_session_start(args):
     try:
         data = _hook_read_stdin()
+        source = data.get("source")
+        if source != "compact":
+            _update_session_timing(args, session_start_utc=iso(now_utc()))
         cwd = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
         root = find_workflow_root(cwd)
         if not root:
             return 0
-        if data.get("source") == "compact":
+        if source == "compact":
             print("\n".join(capsule_lines(args, root, max_lines=20)))
             return 0
         lines = summary_lines(args, root, max_lines=25)
@@ -3739,6 +3884,9 @@ def build_parser():
     p = sp("cancel", cmd_cancel)
     p.add_argument("run_id", nargs="?")
     p.add_argument("--all-plugin-runs", action="store_true")
+    p = sp("verify-run", cmd_verify_run)
+    p.add_argument("run_id")
+    p.add_argument("--project-dir", default=None)
     sp("reap", cmd_reap)
 
     sp("paths", cmd_paths)

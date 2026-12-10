@@ -216,7 +216,7 @@ class SimulatedSetupTests(unittest.TestCase):
         s["extraKnownMarketplaces"] = {"agent-delegation-mcp": {"source": {"source": "github", "repo": "artcar12/agent-delegation-mcp"}}}
         self.write_settings(s)
         guard = os.path.join(self.data, "bin", "agy-guard.exe")
-        env = dict(self.env, AGY_BIN=guard)
+        env = dict(self.env, AGY_BIN=guard, AGYCTL_PROCS_JSON="[]")
         rc, d, so, _ = H.run_ctl(["ensure"], env)
         self.assertEqual(d["actions"], ["none"], so)
         env_missing = dict(env, AGYCTL_UV="", AGYCTL_AGY="")
@@ -984,11 +984,12 @@ class SimulatedIteration18Tests(unittest.TestCase):
         self.assertIn("start Claude Code from a new terminal window", ens2["details"]["env_override_parent_note"])
 
         # Loop breaker: first ensure -> restart_claude, second identical ensure -> restart_loop
-        rc, r1, so, _ = H.run_ctl(["ensure"], self.env)
+        env_no_procs = dict(self.env, AGYCTL_PROCS_JSON="[]")
+        rc, r1, so, _ = H.run_ctl(["ensure"], env_no_procs)
         self.assertEqual(rc, 0, so)
         self.assertIn("restart_claude", r1["actions"])
         self.assertIn("/antigravity-dev:antigravity-dev resume", r1["details"]["restart_reason"])
-        rc, r2, so, _ = H.run_ctl(["ensure"], self.env)
+        rc, r2, so, _ = H.run_ctl(["ensure"], env_no_procs)
         self.assertEqual(rc, 0, so)
         self.assertIn("restart_loop", r2["actions"])
         self.assertNotIn("restart_claude", r2["actions"])
@@ -1060,6 +1061,254 @@ class SimulatedIteration18Tests(unittest.TestCase):
         self.assertEqual(rc, 3, so)
         self.assertFalse(pf2["ok"])
         self.assertEqual([r["run_id"] for r in pf2["live_run_records"]], ["rec-live"])
+
+
+class SimulatedIteration21Tests(unittest.TestCase):
+    """SIMULATED: RC-D1 (a, b, c) guard-bypass prevention and RC-D3 skill CTL syntax validation."""
+
+    def setUp(self):
+        self.data = H.new_dir("it21data")
+        self.settings = os.path.join(self.data, "cfg", "settings.json")
+        self.env = H.ctl_env(self.data, self.settings, {
+            "AGYCTL_FAKE_REG_JSON": os.path.join(self.data, "fake-reg.json"),
+        })
+        with open(self.env["AGYCTL_FAKE_REG_JSON"], "w", encoding="utf-8") as fh:
+            json.dump({"hkcu": {}, "hklm": {}}, fh)
+
+    def tearDown(self):
+        H.rmtree(self.data)
+
+    def _run_hook(self, payload, env=None):
+        return subprocess.run(
+            [sys.executable, "-B", H.AGYCTL, "hook-session-start"],
+            input=json.dumps(payload),
+            env=env or self.env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+
+    def test_rc_d1a_restart_after_setup_and_session_start_hook(self):
+        import time
+        non_wf = H.new_dir("nonwf")
+        try:
+            # 1. SessionStart (startup) outside workflow project: prints nothing, records session_start_utc
+            p1 = self._run_hook({"source": "startup", "cwd": non_wf})
+            self.assertEqual(p1.returncode, 0)
+            self.assertEqual(p1.stdout.strip(), "")
+            timing_path = os.path.join(self.data, "session-timing.json")
+            self.assertTrue(os.path.isfile(timing_path))
+            with open(timing_path, encoding="utf-8") as fh:
+                t1 = json.load(fh)
+            self.assertTrue(t1.get("session_start_utc"))
+
+            # 2. Setup runs in the same session -> setup_utc > session_start_utc
+            time.sleep(0.02)
+            rc, _, so, se = H.run_ctl(["setup"], self.env)
+            self.assertEqual(rc, 0, (so, se))
+            with open(self.settings, "r", encoding="utf-8") as fh:
+                s = json.load(fh)
+            s["extraKnownMarketplaces"] = {
+                "agent-delegation-mcp": {"source": {"source": "github", "repo": "artcar12/agent-delegation-mcp"}}
+            }
+            with open(self.settings, "w", encoding="utf-8") as fh:
+                json.dump(s, fh)
+
+            # Even if Bash env already has AGY_BIN=agy-guard.exe, ensure MUST return restart_claude
+            guard_env = dict(self.env, AGY_BIN=os.path.join(self.data, "bin", "agy-guard.exe"), AGYCTL_PROCS_JSON="[]")
+            rc, ens1, so, _ = H.run_ctl(["ensure"], guard_env)
+            self.assertEqual(rc, 0, so)
+            self.assertIn("restart_claude", ens1["actions"], so)
+
+            # 3. Compact hook does NOT clear the restart requirement
+            p_cmp = self._run_hook({"source": "compact", "cwd": non_wf})
+            self.assertEqual(p_cmp.returncode, 0)
+            self.assertEqual(p_cmp.stdout.strip(), "")
+
+            # 4. Real SessionStart (startup) after restart -> session_start_utc >= setup_utc -> ensure none
+            time.sleep(0.02)
+            p2 = self._run_hook({"source": "startup", "cwd": non_wf})
+            self.assertEqual(p2.returncode, 0)
+            self.assertEqual(p2.stdout.strip(), "")
+            rc, ens2, so, _ = H.run_ctl(["ensure"], guard_env)
+            self.assertEqual(rc, 0, so)
+            self.assertEqual(ens2["actions"], ["none"], so)
+        finally:
+            H.rmtree(non_wf)
+
+    def test_rc_d1b_mcp_server_age_check_ensure_and_preflight(self):
+        import time
+        non_wf = H.new_dir("nonwf_mcp")
+        try:
+            rc, _, so, se = H.run_ctl(["setup"], self.env)
+            self.assertEqual(rc, 0, (so, se))
+            with open(self.settings, "r", encoding="utf-8") as fh:
+                s = json.load(fh)
+            s["extraKnownMarketplaces"] = {
+                "agent-delegation-mcp": {"source": {"source": "github", "repo": "artcar12/agent-delegation-mcp"}}
+            }
+            with open(self.settings, "w", encoding="utf-8") as fh:
+                json.dump(s, fh)
+            time.sleep(0.02)
+            self._run_hook({"source": "startup", "cwd": non_wf})
+
+            guard_env = dict(self.env, AGY_BIN=os.path.join(self.data, "bin", "agy-guard.exe"))
+            stale_procs = json.dumps([
+                {
+                    "pid": 44100,
+                    "ppid": 1,
+                    "name": "python.exe",
+                    "command_line": "python -m agy_mcp_server",
+                    "creation_date": "2020-01-01T00:00:00Z",
+                }
+            ])
+            env_stale = dict(guard_env, AGYCTL_PROCS_JSON=stale_procs)
+            rc, ens, so, _ = H.run_ctl(["ensure"], env_stale)
+            self.assertEqual(rc, 0, so)
+            self.assertIn("restart_claude", ens["actions"], so)
+            self.assertEqual(ens["details"].get("restart_reason"), "MCP server started before setup")
+
+            rc, pf, so, _ = H.run_ctl(["preflight"], env_stale)
+            self.assertEqual(rc, 3, so)
+            self.assertFalse(pf["ok"])
+            self.assertEqual(pf.get("action"), "restart_claude")
+            self.assertEqual(pf.get("restart_reason"), "MCP server started before setup")
+            self.assertEqual(len(pf.get("stale_mcp_servers", [])), 1)
+
+            fresh_procs = json.dumps([
+                {
+                    "pid": 44101,
+                    "ppid": 1,
+                    "name": "python.exe",
+                    "command_line": "python -m agent-delegation agy",
+                    "creation_date": "2099-01-01T00:00:00Z",
+                }
+            ])
+            env_fresh = dict(guard_env, AGYCTL_PROCS_JSON=fresh_procs)
+            rc, ens_ok, so, _ = H.run_ctl(["ensure"], env_fresh)
+            self.assertEqual(rc, 0, so)
+            self.assertEqual(ens_ok["actions"], ["none"], so)
+
+            rc, pf_ok, so, _ = H.run_ctl(["preflight"], env_fresh)
+            self.assertEqual(rc, 0, so)
+            self.assertTrue(pf_ok["ok"])
+            self.assertEqual(pf_ok.get("stale_mcp_servers"), [])
+        finally:
+            H.rmtree(non_wf)
+
+    def test_rc_d1c_verify_run_guard_and_bypass(self):
+        proj = H.make_project()
+        runs_dir = os.path.join(self.data, "runs")
+        os.makedirs(runs_dir, exist_ok=True)
+        try:
+            rc, _, so, _ = H.run_ctl(["init-project", proj], self.env)
+            self.assertEqual(rc, 0, so)
+            rc, _, so, _ = H.run_ctl(["state", proj, "--iteration", "1", "--status", "running"], self.env)
+            self.assertEqual(rc, 0, so)
+
+            # Guard run record -> ok (exit 0)
+            H.write_record(runs_dir, {
+                "schema": 1,
+                "run_id": "run-guard-ok",
+                "pid": 77001,
+                "argv": [os.path.join(self.data, "bin", "agy-guard.exe"), "--print", "hi"],
+                "cwd": proj,
+                "state": "running",
+            })
+            rc, vr_ok, so, _ = H.run_ctl(["verify-run", "run-guard-ok"], self.env)
+            self.assertEqual(rc, 0, so)
+            self.assertTrue(vr_ok["ok"])
+            self.assertTrue(vr_ok["guard_active"])
+
+            # Raw agy run record -> tree-kill + mark blocked + exit 9
+            H.write_record(runs_dir, {
+                "schema": 1,
+                "run_id": "run-raw-bypass",
+                "pid": 77002,
+                "argv": [r"C:\Users\Test\AppData\Local\agy\bin\agy.EXE", "--dangerously-skip-permissions", "--print", "hi"],
+                "cwd": proj,
+                "state": "running",
+            })
+            env_bypass = dict(self.env, AGYCTL_PROCS_JSON=json.dumps([
+                {
+                    "pid": 77002,
+                    "ppid": 1,
+                    "name": "agy.EXE",
+                    "command_line": "agy.EXE --dangerously-skip-permissions --print hi",
+                    "creation_date": "2026-12-10T21:00:00Z",
+                }
+            ]))
+            rc, vr_bad, so, _ = H.run_ctl(["verify-run", "run-raw-bypass"], env_bypass)
+            self.assertEqual(rc, 9, so)
+            self.assertFalse(vr_bad["ok"])
+            self.assertFalse(vr_bad["guard_active"])
+            self.assertIn("Guard bypassed", vr_bad["error"])
+            self.assertIn("/antigravity-dev:antigravity-dev resume", vr_bad["next_step"])
+            self.assertEqual(vr_bad["cancel"]["pid"], 77002)
+
+            rc, st, so, _ = H.run_ctl(["state", proj], self.env)
+            self.assertEqual(rc, 0, so)
+            self.assertEqual(st["status"], "blocked")
+            self.assertIn("Guard bypassed", st["stop_reason"])
+        finally:
+            H.rmtree(proj)
+
+    def test_rc_d3_skill_ctl_commands_parse_with_argparse(self):
+        import re
+        import shlex
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("agyctl", H.AGYCTL)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        parser = mod.build_parser()
+
+        skill_dir = os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev")
+        md_files = [os.path.join(skill_dir, "SKILL.md")]
+        refs_dir = os.path.join(skill_dir, "references")
+        for fn in sorted(os.listdir(refs_dir)):
+            if fn.endswith(".md"):
+                md_files.append(os.path.join(refs_dir, fn))
+
+        with open(os.path.join(refs_dir, "loop.md"), encoding="utf-8") as fh:
+            loop_text = fh.read()
+        self.assertNotIn("graph context <dir> --since", loop_text)
+
+        # Extract inline `CTL ...` snippets
+        snippets = []
+        for path in md_files:
+            with open(path, encoding="utf-8") as fh:
+                txt = fh.read()
+            for m in re.finditer(r"`CTL\s+([^`]+)`", txt):
+                snippets.append((os.path.basename(path), m.group(1).strip()))
+
+        self.assertGreater(len(snippets), 15)
+        for fname, cmd_str in snippets:
+            # Remove optional bracketed groups like [--budget N] or [--symbol <name>]
+            cleaned = re.sub(r"\[[^\]]+\]", "", cmd_str)
+            # Replace placeholders with valid dummy values
+            cleaned = cleaned.replace("<dir>", "proj").replace("<worktree>", "proj")
+            cleaned = cleaned.replace("<run_id>", "r1").replace("<id>", "r1")
+            cleaned = cleaned.replace("<base>", "HEAD").replace("<picked>", "m1")
+            cleaned = cleaned.replace("<cat>", "general").replace("<project>", "proj")
+            cleaned = cleaned.replace("simple|normal|complex", "simple")
+            cleaned = cleaned.replace("pass|fail", "pass")
+            cleaned = cleaned.replace("R<x>", "R1").replace("F<n>", "F1")
+            cleaned = cleaned.replace("<reason>", "stopped")
+            tokens = shlex.split(cleaned)
+            # Replace bare placeholder N / <N> for --iteration / --budget
+            norm_tokens = []
+            for i, tok in enumerate(tokens):
+                if tok in ("N", "<N>") and i > 0 and tokens[i - 1] in ("--iteration", "--budget"):
+                    norm_tokens.append("1")
+                else:
+                    norm_tokens.append(tok)
+            try:
+                _ns, unknown = parser.parse_known_args(norm_tokens)
+            except SystemExit as exc:
+                self.fail(f"{fname}: `CTL {cmd_str}` failed argparse validation (exit {exc.code})")
+            self.assertEqual(unknown, [], f"{fname}: `CTL {cmd_str}` had unknown args: {unknown}")
 
 
 if __name__ == "__main__":

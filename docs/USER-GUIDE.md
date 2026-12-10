@@ -32,14 +32,14 @@ On first use, `agyctl ensure` checks prerequisites and asks **only** for what is
 3. **Antigravity sign-in (`agy_login`)**: opens a console for Google account login.
 4. **Update conflicting user env (`consent_update_user_env`)**: if `HKCU\Environment` has a managed key that overrides `settings.json`, asks consent to run `agyctl set-user-env --yes` (previous values saved in the manifest for `uninstall`). Machine-level (`HKLM`) overrides return `blocked_machine_env` and require an administrator; parent-process overrides return `env_override_parent` (start Claude Code from a new terminal window).
 5. **Restart Claude Code (`restart_claude`)**: needed once after `setup` writes 6 `env` keys (`AGY_BIN`, `AGY_MCP_MODEL`, `AGENT_MCP_QUOTA_CHECK_TIMEOUT`, `MCP_TIMEOUT`, `AGY_MCP_FATAL_PATTERNS`, `AGY_GUARD_FORCE_JSON`) to your `settings.json` (backup + manifest saved in plugin data dir). Requested requirements/budget are persisted before the restart; after restarting Claude Code, run `/antigravity-dev:antigravity-dev resume` (re-invokes the skill so its allowed tools apply).
-6. **Project init + requirements + budget**: confirms initializing `.agent-runs/antigravity-dev/` (never touches `CLAUDE.md` or `.claude/`), your requirements (`R1..Rn`), and iteration budget (default 5). Optionally offers `lock-config` (opt-in; unlock requires UAC).
+6. **Project init + requirements + budget**: confirms initializing `.agent-runs/antigravity-dev/` (never touches `CLAUDE.md` or `.claude/`), your requirements (`R1..Rn`), and iteration budget (default 5) via `AskUserQuestion` in the same turn. In non-interactive `claude -p` runs, pre-approve in the command text; if you reply in a separate message, re-invoke `/antigravity-dev:antigravity-dev resume yes` so the skill's `allowed-tools` apply. Optionally offers `lock-config` (opt-in; unlock requires UAC).
 
 ## Daily use
 
 - Start a task: `/antigravity-dev:antigravity-dev <requirements>`
 - Resume an interrupted task: `/antigravity-dev:antigravity-dev resume`
 - Inside a workflow project, the `SessionStart` hook prints a short `[antigravity-dev]` resume summary; outside workflow projects it is silent.
-- Every iteration: `usage-snapshot` -> `models --select` -> `quota-gate` -> `preflight` -> `brief` -> `dispatch_agy` -> `usage-snapshot` -> `audit-pack` + `graph context` + `test` -> `verify` -> `outcome`.
+- Every iteration: `usage-snapshot` -> `models --select` -> `quota-gate` -> `preflight` -> `brief` -> `dispatch_agy` -> `verify-run` -> `usage-snapshot` -> `audit-pack` + `graph context` + `test` -> `verify` -> `outcome`.
 
 ## Quota and model behaviour
 
