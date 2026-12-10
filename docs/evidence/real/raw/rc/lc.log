@@ -1,0 +1,13 @@
+$ claude plugin uninstall antigravity-dev@antigravity-dev
+√ Successfully uninstalled plugin: antigravity-dev (scope: user)
+1 auto-installed dependency no longer needed: agent-delegation. Run `claude plugin prune` to remove.
+rc=0
+$ claude plugin prune -y
+Removed 1 auto-installed plugin: agent-delegation
+rc=0
+$ claude plugin marketplace remove agent-delegation-mcp
+√ Successfully removed marketplace: agent-delegation-mcp
+rc=0
+$ claude plugin marketplace remove antigravity-dev
+√ Successfully removed marketplace: antigravity-dev
+rc=0
