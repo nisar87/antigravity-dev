@@ -1477,6 +1477,34 @@ class SimulatedIteration22Tests(unittest.TestCase):
         self.assertEqual(rc, 0, so)
         self.assertEqual(ens2["actions"], ["none"], so)
 
+    def test_rc3_d1_session_start_newer_clears_last_restart(self):
+        env = dict(self.guard_env)
+        env.pop("AGY_BIN", None)
+        rc1, r1, so1, _ = H.run_ctl(["ensure"], env)
+        self.assertEqual(rc1, 0, so1)
+        self.assertEqual(r1["actions"], ["restart_claude"], so1)
+        lr_path = os.path.join(self.guard_env["AGYCTL_DATA_DIR"], "last-restart.json")
+        self.assertTrue(os.path.isfile(lr_path))
+
+        timing_path = os.path.join(self.guard_env["AGYCTL_DATA_DIR"], "session-timing.json")
+        with open(timing_path, "w", encoding="utf-8") as f:
+            json.dump({"session_start_utc": "2099-01-01T00:00:00Z"}, f)
+
+        rc2, r2, so2, _ = H.run_ctl(["ensure"], env)
+        self.assertEqual(rc2, 0, so2)
+        self.assertEqual(r2["actions"], ["restart_claude"], so2)
+        self.assertNotIn("restart_loop", r2["actions"], so2)
+
+    def test_rc3_o1_ensure_always_emits_mcp_age_check(self):
+        procs = json.dumps([
+            {"pid": 80001, "ppid": 80000, "name": "python.exe", "cmdline": "python.exe agyctl.py", "created_utc": "2026-12-10T10:05:00Z"},
+            {"pid": 80000, "ppid": 1, "name": "claude.exe", "cmdline": "claude.exe", "created_utc": "2026-12-10T10:00:00Z"},
+        ])
+        env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="80001")
+        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(ens["details"].get("mcp_age_check"), "ok", so)
+
 
 if __name__ == "__main__":
     unittest.main()

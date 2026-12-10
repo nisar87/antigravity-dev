@@ -17,18 +17,18 @@ Note: when measuring `claude -p --continue`, `stream-json` `total_cost_usd` is c
 | IT-08 | Duplicate dispatch with real `agy` | **DONE (real, `docs/evidence/real/IT-RESULTS.md`)**: second dispatch exited 75 in 0.1 s without starting `agy` |
 | IT-10 | `agy --sandbox` evaluation | **DONE by supervisor (2026-12-10, `docs/SECURITY.md`)**: blocks terminal commands while file tools still read/wrote outside workspace; not adopted |
 | IT-14 | SessionStart hook on a real resume | **DONE (real, `docs/evidence/real/NU-RESULTS.md`)**: `[antigravity-dev]` summary in workflow project; silent in plain dir |
+| RC-1..RC-4 | Release candidate install, P-1 detection, resume, uninstall | **DONE (real, `docs/development/audit-log.md`)**: install, `consent_update_user_env`, resume, and uninstall PASS |
+| RC2 | Same-session restart check | **DONE (real, `docs/evidence/real/RC2-RESULTS.md`)**: RC2-1a same-session restart PASS |
+| RC3 | Session-scoped MCP age check + guard-enforced resume | **DONE (real, `docs/development/audit-log.md`)**: same-session restart with 0 dispatches; new-session resume dispatched via `agy-guard.exe` (run `0dfd`), `verify-run` rc 0 |
 
 ## Pending (Real / User-Assisted)
 
 | ID | Test | Pass criteria |
 | --- | --- | --- |
-| P-1 / P-2 re-test | Real re-test of Iteration 18 onboarding/restart fixes | `R-09` re-verified: `HKCU\Environment` override consent (`set-user-env`) + persisted requirements + `/antigravity-dev:antigravity-dev resume` after restart |
-| IT-02 | Real 429 through the guard (when quota exhausted) | stderr parsed by `quota-record --from-run`, `quota-gate` exits 8 until `reset_utc` |
 | IT-09 | Interrupted Claude session during a real run | Close Claude mid-run; record guard behaviour; new session `summary` + `preflight` + `reap` recover |
 | IT-11 | Real `agy` sign-in from scratch via `agyctl login` | New console opens `agy` sign-in; afterwards `agy models` succeeds; `ensure` returns `none` (user-assisted) |
-| IT-12 | OS-clean install (Windows Sandbox) | `docs/sandbox-test/STEPS.md` (user-assisted) |
-| IT-13 | Bootstrap without Python (Windows Sandbox) | Record what the user sees when Python is missing and whether a PowerShell bootstrap is needed |
+| IT-12/13/16 | OS-clean install, bootstrap without Python, real `install-deps --yes` (Windows Sandbox) | `docs/sandbox-test/STEPS.md`: clean install, missing-Python UX, and real `winget` publisher check |
 | IT-15 | Elevated `unlock-config` | UAC prompt, `icacls /reset` succeeds, `check-lock` reports unlocked |
-| IT-16 | Real `install-deps --yes` (Windows Sandbox) | Winget publisher check against real `winget show` output, installs succeed |
 | IT-17 | Parallel dispatch with worktrees | `AGY_GUARD_MAX_PARALLEL=2`, two worktrees, `quota-gate` before each, both audited |
 | Medium project | Medium-size real project benchmark | End-to-end cost, duration, and quota consumption on a multi-module repo (`docs/BENCHMARKS.md`) |
+| GitHub install | Install from the GitHub repo after push | `claude plugin marketplace add` + `claude plugin install` from the published GitHub repo |

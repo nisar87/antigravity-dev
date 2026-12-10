@@ -2511,6 +2511,14 @@ def cmd_ensure(args):
     timing = read_json(session_timing_path(args), {}) or {}
     setup_ts = parse_iso_utc(timing.get("setup_utc"))
     session_start_ts = parse_iso_utc(timing.get("session_start_utc"))
+    if os.path.isfile(lr_path) and session_start_ts is not None:
+        _lr_data = read_json(lr_path)
+        _lr_ts = parse_iso_utc(_lr_data.get("recorded_at")) if isinstance(_lr_data, dict) else None
+        if _lr_ts is not None and session_start_ts > _lr_ts:
+            try:
+                os.unlink(lr_path)
+            except OSError:
+                pass
     setup_in_this_session = (
         setup_ts is not None
         and session_start_ts is not None
@@ -2520,8 +2528,7 @@ def cmd_ensure(args):
     stale_mcp, mcp_age_status = find_stale_mcp_servers(
         args, sp=settings_path(args), has_managed_keys=has_managed_keys, return_status=True
     )
-    if mcp_age_status == "skipped":
-        details["mcp_age_check"] = "skipped"
+    details["mcp_age_check"] = mcp_age_status
     restart_reason = None
     if not missing and not setup_needed and not env_blocked:
         if stale_mcp:

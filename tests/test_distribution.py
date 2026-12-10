@@ -189,6 +189,23 @@ class SimulatedDistributionTests(unittest.TestCase):
         for marker in ("AgyGuardParallel", "AGY_GUARD_TARGET_PREFIX"):
             self.assertTrue(marker.encode("utf-16-le") in exe, "agy-guard.exe is stale; run guard/build.cmd")
 
+    def test_requirements_tracker_status_and_summary(self):
+        import re
+        valid = ("VERIFIED-REAL", "VERIFIED-SIMULATED", "OPEN", "REJECTED-WITH-EVIDENCE")
+        text = open(os.path.join(H.REPO_ROOT, "docs", "REQUIREMENTS.md"), encoding="utf-8").read()
+        counts = {k: 0 for k in valid}
+        for line in text.splitlines():
+            m = re.match(r"^\|\s*((?:R|CI)-\d+)\s*\|\s*.*?\s*\|\s*(.*?)\s*\|\s*.*?\s*\|\s*.*?\s*\|$", line)
+            if not m:
+                continue
+            rid, status = m.groups()
+            matched = [k for k in valid if status.startswith(k)]
+            self.assertTrue(matched, f"{rid} invalid status: {status}")
+            counts[matched[0]] += 1
+        for k, v in counts.items():
+            self.assertRegex(text, rf"\|\s*{re.escape(k)}\s*\|\s*{v}\s*\|")
+        self.assertRegex(text, rf"\|\s*\*\*Total\*\*\s*\|\s*\*\*{sum(counts.values())}\*\*\s*\|")
+
 
 if __name__ == "__main__":
     unittest.main()
