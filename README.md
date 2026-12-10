@@ -4,7 +4,7 @@
 
 `antigravity-dev` is a supervised Claude Code plugin for Windows where **Claude** acts as a read-only supervisor/auditor (planning, briefing, independent testing, verification) and **Google Antigravity** (`agy` CLI, driven via `agent-delegation`) is the sole developer. Built for users with **Claude Pro + Google AI Pro** who want controlled, budget-capped delegation without paid overages.
 
-A small C# launcher (`agy-guard.exe`) wraps every `agy` dispatch in a Windows Job Object (`KILL_ON_JOB_CLOSE`) with an allowlisted environment, wall-clock timeout, and per-workspace mutex. `agyctl.py` (Python stdlib only) handles setup, two-pool quota gating, state, loop detection, and audit packs deterministically.
+A small C# launcher (`agy-guard.exe`) wraps every `agy` dispatch in a Windows Job Object (`KILL_ON_JOB_CLOSE`) with an allowlisted environment, wall-clock timeout, and per-workspace mutex. The guard is compiled locally from `guard/AgyGuard.cs` at setup; the prebuilt copy is a hash-checked fallback. `agyctl.py` (Python stdlib only) handles setup, two-pool quota gating, state, loop detection, and audit packs deterministically.
 
 ## Prerequisites
 
@@ -76,7 +76,7 @@ On first run, `agyctl ensure` checks prerequisites and asks **only** for what is
 
 ## Model & Quota Behaviour
 
-- **Model ladder:** `setup` sets `AGY_MCP_MODEL=gemini-4-hydrogen-medium` as fallback; each dispatch passes `model` explicitly from `agyctl models --select` (`-low`/`-medium` for simple tasks, `-high` for complex tasks or after `>= 2` failures; `-xhigh` never by default).
+- **Model ladder:** `setup` sets `AGY_MCP_MODEL=gemini-4-hydrogen-medium` as fallback; each dispatch passes `model` explicitly from `agyctl models --select` (simple -> `-low`, normal -> `-medium`, complex or `>= 2` failures -> higher rungs: carbon/neon, then Sonnet/Opus in the Claude and GPT pool; `-xhigh` never by default).
 - **Two-pool quota gate:** `quota-gate` checks `agy usage --json` and enforces a **15% reserve** (exits `8` below `0.15` remaining).
 - **Unknown quota = stop:** if quota cannot be read (`quota_unknown`), `quota-gate` stops rather than guessing.
 - **No paid overage:** 429 responses are recorded with `reset_utc` and block further dispatches until reset; never retries with `force=True` or changes billing.
@@ -91,7 +91,7 @@ On first run, `agyctl ensure` checks prerequisites and asks **only** for what is
 
 ## Uninstall
 
-Run `/antigravity-dev:uninstall` inside Claude Code (or `python <plugin-dir>\bin\agyctl.py uninstall` in a terminal), exit Claude Code, then run:
+Run `/antigravity-dev:uninstall` inside Claude Code (or `python <plugin-dir>\tools\agyctl.py uninstall` in a terminal), exit Claude Code, then run:
 
 ```powershell
 claude plugin uninstall antigravity-dev@antigravity-dev

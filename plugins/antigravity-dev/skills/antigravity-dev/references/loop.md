@@ -1,6 +1,6 @@
 # Iteration loop: exact steps
 
-CTL = `python "${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py" <command> --data-dir "${CLAUDE_PLUGIN_DATA}"`.
+CTL = `python "${CLAUDE_PLUGIN_ROOT}/tools/agyctl.py" <command> --data-dir "${CLAUDE_PLUGIN_DATA}"`.
 `<dir>` is the absolute project path. `<base>` is the commit noted before the iteration (`git rev-parse HEAD`).
 
 1. Budget: `CTL state <dir>`; if iteration >= budget, stop and ask the user.

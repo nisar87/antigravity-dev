@@ -9,7 +9,7 @@ import unittest
 
 import helpers as H
 
-sys.path.insert(0, os.path.join(H.PLUGIN_ROOT, "bin"))
+sys.path.insert(0, os.path.join(H.PLUGIN_ROOT, "tools"))
 import agyctl  # noqa: E402
 
 

@@ -1,6 +1,6 @@
 # Recovery guide
 
-All commands: `python <plugin>\bin\agyctl.py <command> [--data-dir <data_dir>]`. Inside a session the skill uses
+All commands: `python <plugin>\tools\agyctl.py <command> [--data-dir <data_dir>]`. Inside a session the skill uses
 `${CLAUDE_PLUGIN_ROOT}` / `${CLAUDE_PLUGIN_DATA}`. `agyctl paths` prints every location.
 
 | Situation | Do this |

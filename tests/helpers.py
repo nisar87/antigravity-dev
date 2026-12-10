@@ -15,9 +15,9 @@ import uuid
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PLUGIN_ROOT = os.path.join(REPO_ROOT, "plugins", "antigravity-dev")
-AGYCTL = os.path.join(PLUGIN_ROOT, "bin", "agyctl.py")
-GUARD = os.path.join(PLUGIN_ROOT, "bin", "agy-guard.exe")
-MOCK = os.path.join(PLUGIN_ROOT, "bin", "mock_agy.py")
+AGYCTL = os.path.join(PLUGIN_ROOT, "tools", "agyctl.py")
+GUARD = os.path.join(PLUGIN_ROOT, "tools", "agy-guard.exe")
+MOCK = os.path.join(REPO_ROOT, "tests", "mock_agy.py")
 TEST_ROOT = os.path.join(
     os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".antigravity-dev", "test"
 )

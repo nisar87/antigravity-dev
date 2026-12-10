@@ -558,7 +558,9 @@ except ImportError:
     winreg = None
 
 PLUGIN_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-GUARD_SRC = os.path.join(PLUGIN_ROOT, "bin", "agy-guard.exe")
+GUARD_SRC = os.path.join(PLUGIN_ROOT, "tools", "agy-guard.exe")
+GUARD_CS = os.path.join(PLUGIN_ROOT, "guard", "AgyGuard.cs")
+GUARD_SHA = os.path.join(PLUGIN_ROOT, "guard", "agy-guard.exe.sha256")
 WORKFLOW_SUBDIR = os.path.join(".agent-runs", "antigravity-dev")
 
 MANAGED_ENV_KEYS = (
@@ -815,6 +817,8 @@ def cmd_paths(args):
         "data_dir": data_dir(args),
         "settings": settings_path(args),
         "guard_source": GUARD_SRC,
+        "guard_cs": GUARD_CS,
+        "guard_sha256": GUARD_SHA,
         "guard_installed": guard_dst(args),
         "quota_file": os.path.join(data_dir(args), "quota.json"),
         "config_file": os.path.join(data_dir(args), "config.json"),
@@ -1907,6 +1911,74 @@ def cmd_pending_req(args):
     return out({"ok": True, "found": entry is not None, "entry": entry})
 
 
+def _find_csc():
+    override = os.environ.get("AGYCTL_CSC")
+    if override is not None:
+        o = override.strip()
+        if not o:
+            return None
+        return [sys.executable, o] if o.lower().endswith(".py") else ([o] if os.path.isfile(o) else None)
+    windir = os.environ.get("WINDIR") or r"C:\Windows"
+    csc = os.path.join(windir, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+    return [csc] if os.path.isfile(csc) else None
+
+
+def _expected_guard_sha256():
+    if not os.path.isfile(GUARD_SHA):
+        return None
+    with open(GUARD_SHA, encoding="utf-8") as fh:
+        for line in fh:
+            s = line.strip()
+            if s:
+                return s.split()[0].lower()
+    return None
+
+
+def _install_guard(tmp):
+    csc = _find_csc()
+    build_error = None
+    if csc and os.path.isfile(GUARD_CS):
+        cmd = csc + ["/nologo", "/optimize+", "/target:exe", "/out:" + tmp, GUARD_CS]
+        rc, so, se = run_cmd(cmd, timeout=120)
+        if rc == 0 and os.path.isfile(tmp):
+            return "compiled_from_source", None
+        build_error = (se or so or "csc exited {}".format(rc)).strip()
+        if os.path.isfile(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    expected = _expected_guard_sha256()
+    if not expected:
+        return None, "missing guard/agy-guard.exe.sha256; cannot verify prebuilt agy-guard.exe"
+    if not os.path.isfile(GUARD_SRC):
+        return None, "missing prebuilt tools/agy-guard.exe"
+    actual = (file_sha256(GUARD_SRC) or "").lower()
+    if actual != expected:
+        return None, (
+            "refusing prebuilt agy-guard.exe: SHA-256 mismatch (expected {}, got {})"
+            .format(expected, actual)
+        )
+    shutil.copyfile(GUARD_SRC, tmp)
+    return "prebuilt_fallback", build_error
+
+
+def _guard_matches_installed(args, gdst):
+    if not os.path.isfile(gdst):
+        return False
+    dst_sha = file_sha256(gdst)
+    if not dst_sha:
+        return False
+    if dst_sha == file_sha256(GUARD_SRC):
+        return True
+    man = read_json(manifest_path(args), {}) or {}
+    guard_rec = man.get("guard") if isinstance(man.get("guard"), dict) else {}
+    return (
+        guard_rec.get("installed_sha256") == dst_sha
+        and guard_rec.get("source_sha256") == file_sha256(GUARD_CS)
+    )
+
+
 def cmd_setup(args):
     sp = settings_path(args)
     data, existed, err = load_settings_for_edit(sp)
@@ -1916,8 +1988,11 @@ def cmd_setup(args):
     want, model_note = desired_env(args, cur_env)
     changes = {k: {"from": cur_env.get(k), "to": v} for k, v in want.items() if cur_env.get(k) != v}
 
+    mp = manifest_path(args)
+    man = read_json(mp, {}) or {}
     gdst = guard_dst(args)
-    guard_change = not (os.path.isfile(gdst) and file_sha256(gdst) == file_sha256(GUARD_SRC))
+    cs_sha = file_sha256(GUARD_CS)
+    guard_change = not _guard_matches_installed(args, gdst)
     result = {"ok": True, "dry_run": bool(args.dry_run), "settings": sp, "data_dir": data_dir(args),
               "env_changes": changes, "guard_copy_needed": guard_change, "model_note": model_note,
               "changed": bool(changes) or guard_change}
@@ -1927,15 +2002,25 @@ def cmd_setup(args):
     if guard_change:
         os.makedirs(os.path.dirname(gdst), exist_ok=True)
         tmp = gdst + ".new"
-        shutil.copyfile(GUARD_SRC, tmp)
+        guard_method, build_note = _install_guard(tmp)
+        if guard_method is None:
+            return out({"ok": False, "error": build_note}, 1)
         try:
             os.replace(tmp, gdst)
         except OSError as exc:
-            os.unlink(tmp)
+            if os.path.isfile(tmp):
+                os.unlink(tmp)
             return out({"ok": False, "error": "cannot replace guard (in use?): {}".format(exc)}, 1)
+        man["guard"] = {
+            "method": guard_method,
+            "source_sha256": cs_sha,
+            "installed_sha256": file_sha256(gdst),
+            "path": gdst,
+        }
+        if build_note:
+            man["guard"]["build_fallback_reason"] = build_note
+        result["guard_method"] = guard_method
     if changes:
-        mp = manifest_path(args)
-        man = read_json(mp, {}) or {}
         ent = man.setdefault(os.path.normcase(sp), {"settings": sp, "file_created": not existed, "keys": {}})
         for k, v in want.items():
             if k not in ent["keys"]:
@@ -1950,8 +2035,9 @@ def cmd_setup(args):
             result["backup"] = bpath
         data.setdefault("env", {})
         data["env"].update(want)
-        atomic_write_text(mp, json.dumps(man, indent=2))
         atomic_write_text(sp, json.dumps(data, indent=2) + "\n")
+    if guard_change or changes:
+        atomic_write_text(mp, json.dumps(man, indent=2))
     result["restart_required"] = bool(changes)
     return out(result)
 
@@ -2059,16 +2145,22 @@ def cmd_uninstall(args):
             elif os.path.isfile(mp):
                 os.unlink(mp)
     gdst = os.path.join(active_data, "bin", "agy-guard.exe")
-    if os.path.isfile(gdst) and not args.dry_run and not man:
-        try:
-            os.unlink(gdst)
-            res["guard_removed"] = gdst
+    remaining = {k: v for k, v in man.items() if k != "guard"}
+    if not args.dry_run and not remaining:
+        if os.path.isfile(gdst):
             try:
-                os.rmdir(os.path.dirname(gdst))
-            except OSError:
-                pass
-        except OSError as exc:
-            res["guard_remove_error"] = str(exc)
+                os.unlink(gdst)
+                res["guard_removed"] = gdst
+                try:
+                    os.rmdir(os.path.dirname(gdst))
+                except OSError:
+                    pass
+            except OSError as exc:
+                res["guard_remove_error"] = str(exc)
+        if "guard" in man:
+            del man["guard"]
+            if os.path.isfile(mp):
+                os.unlink(mp)
     return out(res)
 
 
@@ -2107,9 +2199,9 @@ def doctor_report(args, fast):
     checks["settings"] = {"path": sp, "exists": existed, "valid": err is None, "error": err,
                           "managed_keys_present": {k: k in env for k in MANAGED_ENV_KEYS},
                           "agy_bin_is_guard": os.path.normcase(env.get("AGY_BIN", "")) == os.path.normcase(gdst)}
-    checks["guard"] = {"source": os.path.isfile(GUARD_SRC), "installed": os.path.isfile(gdst),
-                       "up_to_date": os.path.isfile(gdst) and os.path.isfile(GUARD_SRC)
-                       and file_sha256(gdst) == file_sha256(GUARD_SRC)}
+    checks["guard"] = {"source": os.path.isfile(GUARD_SRC), "cs_source": os.path.isfile(GUARD_CS),
+                       "installed": os.path.isfile(gdst),
+                       "up_to_date": _guard_matches_installed(args, gdst)}
     checks["session"] = {"AGY_BIN_active": os.path.normcase(os.environ.get("AGY_BIN", "")) == os.path.normcase(gdst)}
     ekm = (data or {}).get("extraKnownMarketplaces")
     has_dep_mp = isinstance(ekm, dict) and (
@@ -3302,7 +3394,7 @@ def cmd_security_check(args):
         "job_object_kill": guard_active,
         "per_workspace_mutex_and_parallel_semaphore": guard_active,
         "guard_is_plugin_copy": guard_active and os.path.isfile(gdst) and
-        os.path.normcase(os.path.abspath(agy_bin)) == os.path.normcase(gdst) and file_sha256(gdst) == file_sha256(GUARD_SRC),
+        os.path.normcase(os.path.abspath(agy_bin)) == os.path.normcase(gdst) and _guard_matches_installed(args, gdst),
     }
     res = {"mode": "supervised", "guard_active": guard_active, "enforced": enforced,
            "not_enforced": {

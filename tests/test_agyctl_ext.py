@@ -1,8 +1,10 @@
 """SIMULATED: agyctl milestone-1 commands against throwaway settings/data dirs, mock agy and fake winget.
 No real agy dispatch, no real ~/.claude, no winget install."""
 
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -100,6 +102,60 @@ class SimulatedSetupTests(unittest.TestCase):
         self.assertEqual(d["settings"], os.path.join(self.data, "cfg2", "settings.json"))
         rc, d, so, _ = H.run_ctl(["paths", "--settings", "X:\\s.json"], env)
         self.assertEqual(d["settings"], "X:\\s.json")
+
+    def test_setup_builds_guard_from_source_with_csc(self):
+        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d.get("guard_method"), "compiled_from_source", d)
+        with open(os.path.join(self.data, "setup-manifest.json"), encoding="utf-8") as fh:
+            man = json.load(fh)
+        self.assertEqual(man["guard"]["method"], "compiled_from_source")
+        self.assertTrue(man["guard"]["installed_sha256"])
+        self.assertTrue(man["guard"]["source_sha256"])
+        rc2, d2, so2, _ = H.run_ctl(["setup"], self.env)
+        self.assertEqual(rc2, 0, so2)
+        self.assertFalse(d2["changed"])
+
+    def test_setup_fallback_hash_checked_when_csc_missing_or_fails(self):
+        rc, d, so, _ = H.run_ctl(["setup"], dict(self.env, AGYCTL_CSC=""))
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d.get("guard_method"), "prebuilt_fallback", d)
+        with open(os.path.join(self.data, "setup-manifest.json"), encoding="utf-8") as fh:
+            man = json.load(fh)
+        self.assertEqual(man["guard"]["method"], "prebuilt_fallback")
+        gdst = os.path.join(self.data, "bin", "agy-guard.exe")
+        with open(gdst, "rb") as f1, open(H.GUARD, "rb") as f2:
+            self.assertEqual(
+                hashlib.sha256(f1.read()).hexdigest(),
+                hashlib.sha256(f2.read()).hexdigest(),
+            )
+        # Also verify failing csc falls back to hash-checked prebuilt copy
+        data2 = H.new_dir("data2")
+        settings2 = os.path.join(data2, "settings.json")
+        fail_csc = os.path.join(self.data, "fail_csc.py")
+        with open(fail_csc, "w", encoding="utf-8") as fh:
+            fh.write("import sys\nsys.stderr.write('csc failed\\n')\nsys.exit(1)\n")
+        env2 = H.ctl_env(data2, settings2, {"AGYCTL_CSC": fail_csc})
+        rc2, d2, so2, _ = H.run_ctl(["setup"], env2)
+        self.assertEqual(rc2, 0, so2)
+        self.assertEqual(d2.get("guard_method"), "prebuilt_fallback", d2)
+
+    def test_setup_refuses_prebuilt_hash_mismatch(self):
+        fake_plugin = os.path.join(H.new_dir("bad-plugin"), "antigravity-dev")
+        shutil.copytree(H.PLUGIN_ROOT, fake_plugin)
+        with open(os.path.join(fake_plugin, "tools", "agy-guard.exe"), "wb") as fh:
+            fh.write(b"not-a-valid-guard")
+        fake_ctl = os.path.join(fake_plugin, "tools", "agyctl.py")
+        data2 = H.new_dir("bad-data")
+        settings2 = os.path.join(data2, "settings.json")
+        env2 = H.ctl_env(data2, settings2, {"AGYCTL_CSC": ""})
+        p = subprocess.run([sys.executable, fake_ctl, "setup"], capture_output=True, text=True, env=env2)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        d = json.loads(p.stdout)
+        self.assertFalse(d["ok"])
+        self.assertIn("SHA-256 mismatch", d["error"])
+        self.assertFalse(os.path.exists(os.path.join(data2, "bin", "agy-guard.exe")))
+        self.assertFalse(os.path.exists(settings2))
 
     def test_data_dir_precedence(self):
         env = dict(self.env)

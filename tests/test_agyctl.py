@@ -8,13 +8,13 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "plugins", "antigravity-dev", "bin"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "plugins", "antigravity-dev", "tools"))
 import agyctl
 import test_guard
 
 
 REPO_ROOT = test_guard.REPO_ROOT
-AGYCTL_PY = os.path.join(test_guard.PLUGIN_ROOT, "bin", "agyctl.py")
+AGYCTL_PY = os.path.join(test_guard.PLUGIN_ROOT, "tools", "agyctl.py")
 GUARD_EXE = test_guard.GUARD_EXE
 FAKE_AGY = test_guard.FAKE_AGY
 TEST_STATE_ROOT = test_guard.TEST_STATE_ROOT

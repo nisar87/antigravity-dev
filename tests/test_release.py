@@ -1,6 +1,7 @@
 """SIMULATED (static release checks, no agy, no Claude): verify 0.9.0 packaging and docs."""
 
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -73,9 +74,9 @@ class SimulatedReleaseTests(unittest.TestCase):
         repo_url = "https://github.com/nisar87/antigravity-dev"
 
         self.assertEqual(m["owner"]["name"], "antigravity-dev contributors")
-        self.assertEqual(m["repository"], repo_url)
-        self.assertEqual(m["homepage"], repo_url)
-        self.assertEqual(m["license"], "MIT")
+        self.assertNotIn("repository", m)
+        self.assertNotIn("homepage", m)
+        self.assertNotIn("license", m)
         self.assertEqual(m["plugins"][0]["version"], "0.9.0")
         self.assertEqual(m["plugins"][0]["license"], "MIT")
         self.assertEqual(m["plugins"][0]["repository"], repo_url)
@@ -86,6 +87,19 @@ class SimulatedReleaseTests(unittest.TestCase):
         self.assertEqual(p["license"], "MIT")
         self.assertEqual(p["repository"], repo_url)
         self.assertEqual(p["homepage"], repo_url)
+
+    def test_tools_layout_no_bin_no_mock_and_guard_sha256(self):
+        self.assertFalse(os.path.exists(os.path.join(H.PLUGIN_ROOT, "bin")), "plugins/antigravity-dev/bin must not exist")
+        self.assertTrue(os.path.isfile(os.path.join(H.PLUGIN_ROOT, "tools", "agyctl.py")))
+        self.assertTrue(os.path.isfile(os.path.join(H.PLUGIN_ROOT, "tools", "agy-guard.exe")))
+        self.assertTrue(os.path.isfile(os.path.join(H.REPO_ROOT, "tests", "mock_agy.py")))
+        for root, _dirs, files in os.walk(H.PLUGIN_ROOT):
+            self.assertNotIn("mock_agy.py", files, "mock_agy.py must not ship inside plugin")
+        sha_file = os.path.join(H.PLUGIN_ROOT, "guard", "agy-guard.exe.sha256")
+        self.assertTrue(os.path.isfile(sha_file))
+        expected = open(sha_file, encoding="utf-8").read().strip().split()[0].lower()
+        actual = hashlib.sha256(open(os.path.join(H.PLUGIN_ROOT, "tools", "agy-guard.exe"), "rb").read()).hexdigest()
+        self.assertEqual(actual, expected)
 
     def test_all_json_files_valid(self):
         invalid = []

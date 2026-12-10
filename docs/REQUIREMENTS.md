@@ -53,7 +53,7 @@ marked REAL. Commits: see `docs/development/DEV-REPORT-1.md`.
 | R-38 | lock-config / check-lock / unlock-config (UAC), fixed fixture, probe rename/delete reported | OPEN (lock/check-lock/probe tested; elevated unlock-config untested: IT-15) | test_config_lock.*; docs/evidence/lock-probe-latest.json; IT-15 pending | PENDING AUDIT |
 | R-39 | security-check: enforced vs not, mode supervised; skill refuses dispatch when guard inactive; no unattended loops | IMPLEMENTED | test_agyctl_ext.test_security_check_fail_safe; SKILL.md rules | PENDING AUDIT |
 | R-40 | Isolation options investigated and documented (no system changes) | OPEN (documentation only; no test) | docs/SECURITY.md "Isolation options" | PENDING AUDIT |
-| R-41 | Deterministic mock backend (all listed actions and scenarios) | IMPLEMENTED | plugins/antigravity-dev/bin/mock_agy.py; test_scenarios.* (11) | PENDING AUDIT |
+| R-41 | Deterministic mock backend (all listed actions and scenarios) | IMPLEMENTED | tests/mock_agy.py; test_scenarios.* (11) | PENDING AUDIT |
 | R-42 | SIMULATED level (a): guard + mock + agyctl per scenario with tasklist assertions | IMPLEMENTED | test_scenarios.* | PENDING AUDIT |
 | R-43 | Level (b): <= 3 REAL `claude -p --plugin-dir` runs with real agent-delegation MCP + mock backend | IMPLEMENTED | REAL docs/evidence/e2e-success.md, e2e-correction.md, e2e-quota.md | PENDING AUDIT |
 | R-44 | Clean-config install test (CLAUDE_CONFIG_DIR) incl. dependency, idempotence, setup/uninstall restore | IMPLEMENTED (dependency needs marketplace add) | REAL docs/evidence/clean-install.md | PENDING AUDIT |

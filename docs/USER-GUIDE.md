@@ -58,7 +58,7 @@ On first use, `agyctl ensure` checks prerequisites and asks **only** for what is
 ## Uninstall
 
 ```powershell
-python <plugin-dir>\bin\agyctl.py uninstall --data-dir <data-dir>
+python <plugin-dir>\tools\agyctl.py uninstall --data-dir <data-dir>
 claude plugin uninstall antigravity-dev@antigravity-dev
 claude plugin prune
 claude plugin marketplace remove antigravity-dev

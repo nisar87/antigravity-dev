@@ -4,6 +4,8 @@ Threat: the developer agent (agy with `--dangerously-skip-permissions`, set by a
 Windows user as Claude Code. It can be wrong, prompt-injected, or over-eager. The supervisor must notice, stop it,
 and keep its own configuration intact. Mode reported by `agyctl security-check`: **supervised** (no isolation).
 
+The guard is compiled locally from guard/AgyGuard.cs at setup; the prebuilt copy is a hash-checked fallback.
+
 ## Enforced
 
 | Control | Mechanism | Evidence |
@@ -31,7 +33,7 @@ and keep its own configuration intact. Mode reported by `agyctl security-check`:
 | Config lock gaps | **POSSIBLE after locking** (probe, 2026-12-10, `docs/evidence/lock-probe-latest.json`): renaming `.claude` through the parent folder; deleting `CLAUDE.md` (the parent grants delete-child). Write, create-in, re-ACL and take-owner are BLOCKED | tamper-resistant plus detection: run `check-lock` before every audit; `audit-pack` raises `PROTECTED_FILE_CHANGED` / `CONFIG_LOCK_BROKEN` |
 | Same-user ACL tampering of the state mirror | the data dir is writable by the same user | detection only: a consistent forgery of both copies is not detected |
 | Tests execute developer code | `agyctl test` runs the project's test command in Claude's environment | read the diff first; run under isolation for untrusted work |
-| `allowed-tools` breadth | `Bash(python *agyctl.py*)` also matches `python -c "..." agyctl.py`; `Bash(git diff*)` matches `git diff --output=<file>` | skill rules forbid both; a tighter pattern would be `Bash(python "${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py" *)` (open issue) |
+| `allowed-tools` breadth | `Bash(python *agyctl.py*)` also matches `python -c "..." agyctl.py`; `Bash(git diff*)` matches `git diff --output=<file>` | skill rules forbid both; a tighter pattern would be `Bash(python "${CLAUDE_PLUGIN_ROOT}/tools/agyctl.py" *)` (open issue) |
 | Low integrity level | rejected: agy then cannot write its own state under `~/.gemini` and hangs (handoff) | - |
 | Code review graph DB (CRG default `.code-review-graph/graph.db`) | storing the DB inside or outside the repo is **NOT isolation** because `agy` runs under the same Windows account and can read/modify either location | supervisor rebuilds/refreshes the graph itself (`agyctl graph refresh`) before audits and treats graph output as a **hint only** |
 | MSIX `%LOCALAPPDATA%` redirection (AUD-15-01) | in the MSIX-packaged Claude desktop app, `%LOCALAPPDATA%` writes are virtualized to `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Local\...`, making state files there invisible to non-packaged processes (e.g., terminal `claude` sessions) | default guard state (`%USERPROFILE%\.antigravity-dev\guard-runs`) and `agyctl` data dir (`%USERPROFILE%\.antigravity-dev\`) avoid `%LOCALAPPDATA%` (not virtualized); `AGY_GUARD_STATE_DIR` / `AGYCTL_DATA_DIR` overrides remain honored; the named mutex (`Local\AgyGuard-*`) is kernel-global per session and unaffected; **migration note:** old state under `%LOCALAPPDATA%\agy-guard` is ignored |

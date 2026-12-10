@@ -10,7 +10,7 @@ import unittest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PLUGIN_ROOT = os.path.join(REPO_ROOT, "plugins", "antigravity-dev")
-GUARD_EXE = os.path.join(PLUGIN_ROOT, "bin", "agy-guard.exe")
+GUARD_EXE = os.path.join(PLUGIN_ROOT, "tools", "agy-guard.exe")
 BUILD_CMD = os.path.join(PLUGIN_ROOT, "guard", "build.cmd")
 FAKE_AGY = os.path.join(REPO_ROOT, "tests", "fake_agy.py")
 TEST_STATE_ROOT = os.path.join(

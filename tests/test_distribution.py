@@ -162,7 +162,7 @@ class SimulatedDistributionTests(unittest.TestCase):
     def test_python_is_stdlib_only(self):
         stdlib = {"argparse", "ctypes", "datetime", "glob", "io", "json", "os", "subprocess", "sys", "time", "collections",
                   "hashlib", "re", "shlex", "shutil", "tempfile", "winreg"}
-        for p in glob.glob(os.path.join(H.PLUGIN_ROOT, "bin", "*.py")):
+        for p in glob.glob(os.path.join(H.PLUGIN_ROOT, "tools", "*.py")):
             tree = ast.parse(open(p, encoding="utf-8").read())
             for node in ast.walk(tree):
                 names = []

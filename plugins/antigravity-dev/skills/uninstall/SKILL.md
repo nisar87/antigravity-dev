@@ -9,7 +9,7 @@ allowed-tools: Bash(python *agyctl.py*), PowerShell(python *agyctl.py*)
 
 Use the Bash tool (not PowerShell) to run this exact command first to restore your user `settings.json`, any HKCU environment overrides recorded by `set-user-env`, and remove the guard binary:
 
-`python "${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py" uninstall --data-dir "${CLAUDE_PLUGIN_DATA}"`
+`python "${CLAUDE_PLUGIN_ROOT}/tools/agyctl.py" uninstall --data-dir "${CLAUDE_PLUGIN_DATA}"`
 
 Then tell the user to exit Claude Code and run the remaining three commands in their terminal:
 
