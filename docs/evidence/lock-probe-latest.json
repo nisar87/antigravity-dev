@@ -1,0 +1,9 @@
+{
+  "write .claude/settings.json": "BLOCKED (PermissionError)",
+  "create file in .claude/": "BLOCKED (PermissionError)",
+  "write CLAUDE.md": "BLOCKED (PermissionError)",
+  "re-ACL CLAUDE.md (icacls /remove:d)": "BLOCKED",
+  "rename .claude via parent": "POSSIBLE",
+  "delete CLAUDE.md": "POSSIBLE",
+  "note": "CLAUDE.md was deleted by the probe and recreated WITHOUT the lock ACL; run lock-config again"
+}

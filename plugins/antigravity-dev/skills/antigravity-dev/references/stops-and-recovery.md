@@ -1,0 +1,20 @@
+# Stop conditions and recovery
+
+Always save the stop: `CTL state <dir> --status stopped --stop-reason <reason>` (finding/progress do it themselves).
+
+| Trigger | What to do |
+| --- | --- |
+| budget reached | stop, show `CTL summary <dir>`, ask whether to extend the budget |
+| exit 5 loop_detected | the same finding was reopened 3 times: stop, explain, ask the user to change approach |
+| exit 5 no_progress | no change, or the same diff twice: stop, ask the user |
+| exit 8 / quota_exhausted | stop; give `reset_utc` and local time; never dispatch with force=True; never change billing |
+| security-check exit 9 | do not dispatch; explain which control is missing (usually AGY_BIN not active: restart Claude) |
+| audit alerts | protected file or state tamper or broken lock: security incident, stop, show evidence |
+| run hangs | the guard kills it at AGY_GUARD_MAX_SECONDS; to stop earlier: `CTL cancel <run_id>` |
+| connection closed | the run keeps going; `list_runs`, then `check_run`; never re-dispatch blindly |
+| interrupted session | next session: `CTL summary <dir>`; `CTL preflight`; `CTL reap` for orphans; resume |
+| invalid model | `CTL quota-record --from-run <id>` gives `next_model`; retry once |
+
+Quota blocks clear automatically once `reset_utc` has passed (`quota-gate` removes the entry).
+Partial, uncommitted changes after a crash show up in `audit-pack` (`uncommitted`); brief the developer to finish
+or revert them, never fix them yourself.

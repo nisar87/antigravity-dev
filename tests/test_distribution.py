@@ -1,0 +1,121 @@
+"""SIMULATED (static checks, no agy, no Claude): the distributable plugin is clean and well formed."""
+
+import ast
+import getpass
+import glob
+import json
+import os
+import re
+import unittest
+
+import helpers as H
+
+TEXT_EXT = (".py", ".md", ".json", ".cs", ".cmd", ".txt", ".wsb", ".ps1")
+
+
+class SimulatedDistributionTests(unittest.TestCase):
+    """SIMULATED: static checks over plugins/ and the manifests."""
+
+    def plugin_files(self):
+        for root, _dirs, files in os.walk(H.PLUGIN_ROOT):
+            for f in files:
+                yield os.path.join(root, f)
+
+    def test_no_personal_paths_or_user_names(self):
+        user = getpass.getuser()
+        needles = ["Nisar", "C:\\Users\\", "C:/Users/", "C:\\\\Users\\\\"]
+        if user and len(user) > 2:
+            needles.append(user)
+        bad = []
+        for p in self.plugin_files():
+            with open(p, "rb") as fh:
+                raw = fh.read()
+            if p.lower().endswith(".exe"):
+                text = raw.decode("utf-16-le", "ignore") + raw[1:].decode("utf-16-le", "ignore") + raw.decode("latin-1")
+            else:
+                text = raw.decode("utf-8", "replace")
+            for n in needles:
+                if n.lower() in text.lower():
+                    bad.append((os.path.relpath(p, H.REPO_ROOT), n))
+        self.assertEqual(bad, [])
+
+    def test_manifests(self):
+        m = json.load(open(os.path.join(H.REPO_ROOT, ".claude-plugin", "marketplace.json"), encoding="utf-8"))
+        self.assertEqual(m["name"], "antigravity-dev")
+        self.assertEqual(m["allowCrossMarketplaceDependenciesOn"], ["agent-delegation-mcp"])
+        self.assertEqual(m["plugins"][0]["source"], "./plugins/antigravity-dev")
+        pj = json.load(open(os.path.join(H.PLUGIN_ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8"))
+        self.assertEqual(pj["name"], "antigravity-dev")
+        self.assertEqual(pj["dependencies"], ["agent-delegation@agent-delegation-mcp"])
+        self.assertEqual(pj["version"], m["plugins"][0]["version"])
+        hooks = json.load(open(os.path.join(H.PLUGIN_ROOT, "hooks", "hooks.json"), encoding="utf-8"))
+        ss = hooks["hooks"]["SessionStart"][0]
+        self.assertEqual(ss["matcher"], "startup|resume|compact")
+        self.assertIn("hook-session-start", ss["hooks"][0]["command"])
+        self.assertTrue(ss["hooks"][0]["command"].endswith("|| exit 0"))
+
+    def frontmatter(self):
+        text = open(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "SKILL.md"), encoding="utf-8").read()
+        m = re.match(r"^---\n(.*?)\n---\n(.*)$", text, re.S)
+        self.assertIsNotNone(m)
+        return m.group(1), m.group(2)
+
+    def test_skill_frontmatter_and_allowed_tools(self):
+        fm, body = self.frontmatter()
+        self.assertIn("disable-model-invocation: true", fm)
+        self.assertIn("argument-hint:", fm)
+        tools_line = [l for l in fm.splitlines() if l.startswith("allowed-tools:")][0]
+        tools = tools_line.split(":", 1)[1].strip()
+        allowed = {"Read", "Grep", "Glob", "Bash(python *agyctl.py*)", "Bash(git status*)", "Bash(git diff*)",
+                   "Bash(git log*)", "Bash(git show*)", "Bash(git rev-parse*)", "Bash(git ls-files*)"}
+        for t in ("dispatch_agy", "check_run", "cancel_run", "list_runs", "quota_status", "delegation_status"):
+            allowed.add("mcp__plugin_agent-delegation_agy-wrapper__" + t)
+        items = set(re.findall(r"Bash\([^)]*\)|[A-Za-z_][\w\-]*", tools))
+        self.assertTrue(items, tools)
+        self.assertEqual(items - allowed, set(), "allowed-tools must stay within the approved list")
+        for forbidden in ("Edit", "Write", "NotebookEdit", "codex", "opencode"):
+            self.assertNotIn(forbidden, tools)
+
+    def test_skill_is_short_and_references_exist(self):
+        fm, body = self.frontmatter()
+        self.assertLess(len(body.splitlines()), 120, "keep SKILL.md short; detail goes to references/")
+        refs = re.findall(r"references/([\w\-]+\.md)", body)
+        self.assertTrue(refs)
+        for r in set(refs):
+            self.assertTrue(os.path.isfile(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "references", r)), r)
+        for rule in ("force=True", "security-check", "quota-gate", "verify", "never"):
+            self.assertIn(rule, body)
+
+    def test_python_is_stdlib_only(self):
+        stdlib = {"argparse", "datetime", "glob", "io", "json", "os", "subprocess", "sys", "time", "collections",
+                  "hashlib", "re", "shlex", "shutil", "tempfile"}
+        for p in glob.glob(os.path.join(H.PLUGIN_ROOT, "bin", "*.py")):
+            tree = ast.parse(open(p, encoding="utf-8").read())
+            for node in ast.walk(tree):
+                names = []
+                if isinstance(node, ast.Import):
+                    names = [a.name.split(".")[0] for a in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    names = [(node.module or "").split(".")[0]]
+                for n in names:
+                    self.assertIn(n, stdlib, "{} imports {}".format(os.path.basename(p), n))
+
+    def test_every_test_class_is_labelled(self):
+        for p in glob.glob(os.path.join(H.REPO_ROOT, "tests", "test_*.py")):
+            tree = ast.parse(open(p, encoding="utf-8").read())
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef):
+                    doc = ast.get_docstring(node) or ""
+                    self.assertTrue(doc.startswith(("SIMULATED", "REAL")), "{}::{}".format(p, node.name))
+
+    def test_guard_source_matches_build(self):
+        src = open(os.path.join(H.PLUGIN_ROOT, "guard", "AgyGuard.cs"), encoding="utf-8").read()
+        for marker in ("AgyGuard-", "AgyGuardParallel", "AGY_GUARD_TARGET_PREFIX", "AGY_GUARD_MAX_PARALLEL"):
+            self.assertIn(marker, src)
+        exe = open(H.GUARD, "rb").read()
+        for marker in ("AgyGuardParallel", "AGY_GUARD_TARGET_PREFIX"):
+            self.assertTrue(marker.encode("utf-16-le") in exe, "agy-guard.exe is stale; run guard/build.cmd")
+
+
+if __name__ == "__main__":
+    unittest.main()

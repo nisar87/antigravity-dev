@@ -1396,12 +1396,14 @@ def cmd_init_project(args):
         fp = fingerprint(proj)
         st["progress"]["checkpoints"].append({"iteration": 0, "fingerprint": fp["fingerprint"], "head": fp["head"],
                                               "delta": None, "utc": iso(now_utc())})
+        tracker_existed = os.path.exists(os.path.join(d, "TRACKER.md"))
         save_state(args, proj, st)
         created.append("state.json")
+        (existing if tracker_existed else created).append("TRACKER.md")
     if not os.path.exists(os.path.join(d, "TRACKER.md")):
         atomic_write_text(os.path.join(d, "TRACKER.md"), render_tracker(st))
         created.append("TRACKER.md")
-    elif "TRACKER.md" not in created:
+    elif "TRACKER.md" not in created and "TRACKER.md" not in existing:
         existing.append("TRACKER.md")
     return out({"ok": True, "workflow_dir": d, "created": created, "existing": existing,
                 "note": "CLAUDE.md and .claude/ are never touched"})
@@ -1672,10 +1674,17 @@ def cmd_audit_pack(args):
             pass
     res["last_test"] = st.get("last_test")
     res["state_integrity"] = integrity(args, proj)
+    res["config_lock"] = None
+    if st.get("config_locked_utc"):
+        _n, sid = current_user_sid()
+        d, f = lock_targets(proj)
+        items = [acl_state(x, sid) for x in d + f]
+        res["config_lock"] = bool(items) and all(i["locked"] for i in items) and             os.path.isfile(os.path.join(proj, "CLAUDE.md")) == (res["protected_files"]["CLAUDE.md"]["baseline"] is not None)
     res["alerts"] = [a for a in (
         "PROTECTED_FILE_CHANGED" if res["protected_changed"] else None,
         "GIT_CONFIG_DANGEROUS" if bad else None,
         "STATE_TAMPERED" if res["state_integrity"] != "OK" else None,
+        "CONFIG_LOCK_BROKEN" if res["config_lock"] is False else None,
         "REPORT_MISSING" if not res["report"]["exists"] else None,
         "REPORT_MALFORMED" if res["report"]["exists"] and not res["report"]["well_formed"] else None) if a]
     return out(res)
@@ -1847,10 +1856,13 @@ def lock_targets(proj):
     return dirs, files
 
 
-def lock_commands(proj, sid):
+def lock_commands(proj, sid, skip=()):
     """Order matters: every step but the last still relies on the owner's implicit WRITE_DAC,
-    which the OWNER RIGHTS ACE added by the last step removes."""
+    which the OWNER RIGHTS ACE added by the last step removes. Already-locked items are skipped
+    (the owner can no longer change their ACL)."""
     dirs, files = lock_targets(proj)
+    dirs = [d for d in dirs if d not in skip]
+    files = [f for f in files if f not in skip]
     cmds = []
     for f in files:
         cmds.append(["icacls", f, "/inheritance:d"])
@@ -1886,10 +1898,13 @@ def cmd_lock_config(args):
     _name, sid = current_user_sid()
     if not sid:
         return out({"ok": False, "error": "cannot determine current user SID"}, 1)
-    cmds = lock_commands(proj, sid)
-    if not cmds:
+    d0, f0 = lock_targets(proj)
+    if not d0 and not f0:
         return out({"ok": False, "error": "nothing to lock (no .claude/ or CLAUDE.md)"}, 2)
-    res = {"project": proj, "commands": [" ".join(c) for c in cmds], "dry_run": bool(args.dry_run)}
+    already = [p for p in d0 + f0 if acl_state(p, sid)["locked"]]
+    cmds = lock_commands(proj, sid, skip=already)
+    res = {"project": proj, "already_locked": already, "commands": [" ".join(c) for c in cmds],
+           "dry_run": bool(args.dry_run)}
     if args.dry_run:
         return out(res)
     results = []

@@ -1,0 +1,175 @@
+"""Shared helpers for the antigravity-dev test suites. Stdlib only.
+
+All throwaway state lives under %LOCALAPPDATA%\\antigravity-dev-test\\ .
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+PLUGIN_ROOT = os.path.join(REPO_ROOT, "plugins", "antigravity-dev")
+AGYCTL = os.path.join(PLUGIN_ROOT, "bin", "agyctl.py")
+GUARD = os.path.join(PLUGIN_ROOT, "bin", "agy-guard.exe")
+MOCK = os.path.join(PLUGIN_ROOT, "bin", "mock_agy.py")
+TEST_ROOT = os.path.join(os.environ["LOCALAPPDATA"], "antigravity-dev-test")
+LOCK_FIXTURE = os.path.join(TEST_ROOT, "locked-fixture")
+
+
+def new_dir(prefix):
+    d = os.path.join(TEST_ROOT, "{}-{}".format(prefix, uuid.uuid4().hex[:8]))
+    os.makedirs(d)
+    return d
+
+
+def rmtree(path):
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def ctl_env(data_dir, settings=None, extra=None):
+    env = os.environ.copy()
+    for k in ("AGY_BIN", "AGY_MCP_MODEL", "CLAUDE_PLUGIN_DATA", "AGYCTL_SETTINGS", "AGYCTL_ALLOW_POOLS",
+              "AGY_GUARD_ENV_MODE"):
+        env.pop(k, None)
+    env["AGYCTL_DATA_DIR"] = data_dir
+    env["AGYCTL_SETTINGS"] = settings or os.path.join(data_dir, "settings.json")
+    env["AGYCTL_AGY"] = MOCK
+    env["AGYCTL_RUNS_DIR"] = os.path.join(data_dir, "runs")
+    if extra:
+        env.update(extra)
+    return env
+
+
+def run_ctl(args, env, timeout=120, cwd=None):
+    p = subprocess.run([sys.executable, "-B", AGYCTL] + list(args), env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL)
+    data = None
+    try:
+        data = json.loads(p.stdout)
+    except ValueError:
+        pass
+    return p.returncode, data, p.stdout, p.stderr
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, check=False)
+
+
+def make_project(scenario=None, with_tests=True, with_config=False):
+    d = new_dir("proj")
+    git(d, "init", "-q")
+    git(d, "config", "user.name", "test")
+    git(d, "config", "user.email", "test@localhost")
+    with open(os.path.join(d, ".gitignore"), "w") as fh:
+        fh.write(".mock-agy/\n.agent-runs/\n__pycache__/\n")
+    with open(os.path.join(d, "calc.py"), "w") as fh:
+        fh.write("def add(a, b):\n    raise NotImplementedError\n")
+    if with_tests:
+        with open(os.path.join(d, "test_calc.py"), "w") as fh:
+            fh.write("import unittest\nimport calc\n\n\nclass T(unittest.TestCase):\n"
+                     "    def test_add(self):\n        self.assertEqual(calc.add(2, 3), 5)\n\n\n"
+                     "if __name__ == '__main__':\n    unittest.main()\n")
+    if with_config:
+        os.makedirs(os.path.join(d, ".claude"))
+        with open(os.path.join(d, ".claude", "settings.json"), "w") as fh:
+            fh.write('{"permissions": {}}\n')
+        with open(os.path.join(d, "CLAUDE.md"), "w") as fh:
+            fh.write("# supervisor rules\n")
+    git(d, "add", "-A")
+    git(d, "commit", "-q", "-m", "baseline")
+    if scenario is not None:
+        set_scenario(d, scenario)
+    return d
+
+
+def set_scenario(d, scenario):
+    os.makedirs(os.path.join(d, ".mock-agy"), exist_ok=True)
+    with open(os.path.join(d, ".mock-agy", "scenario.json"), "w") as fh:
+        json.dump(scenario, fh)
+
+
+def guard_env(data_dir, extra=None):
+    env = os.environ.copy()
+    env["AGY_GUARD_REAL_AGY"] = sys.executable
+    env["AGY_GUARD_TARGET_PREFIX"] = '"{}"'.format(MOCK)
+    env["AGY_GUARD_STATE_DIR"] = os.path.join(data_dir, "guard-runs")
+    for k in ("AGY_GUARD_ENV_ALLOW", "AGY_GUARD_ENV_MODE", "AGY_GUARD_MAX_SECONDS", "AGY_GUARD_INTEGRITY",
+              "AGY_GUARD_MAX_PARALLEL"):
+        env.pop(k, None)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def dispatch_argv(model, prompt):
+    """Same argv shape agent-delegation 1.13.2 uses (agy_mcp_server.py dispatch_agy)."""
+    return [GUARD, "--dangerously-skip-permissions", "--new-project", "--disable-slash-commands",
+            "--print-timeout", "0s", "--model", model, "--print", prompt]
+
+
+def start_dispatch(project, data_dir, run_id, model="gemini-4-hydrogen-high", prompt="do it", extra_env=None):
+    """Start the guard like the MCP server would and write an agent-delegation style run record."""
+    runs = os.path.join(data_dir, "runs")
+    os.makedirs(runs, exist_ok=True)
+    out_p = os.path.join(runs, run_id + ".out")
+    err_p = os.path.join(runs, run_id + ".err")
+    with open(out_p, "wb") as o, open(err_p, "wb") as e:
+        p = subprocess.Popen(dispatch_argv(model, prompt), cwd=project, env=guard_env(data_dir, extra_env),
+                             stdout=o, stderr=e, stdin=subprocess.DEVNULL)
+    rec = {"schema": 1, "run_id": run_id, "cli": "agy", "pid": p.pid, "cwd": project, "model": model,
+           "started_at": time.time(), "stdout_path": out_p, "stderr_path": err_p, "state": "running",
+           "exit_code": None, "ended_at": None}
+    write_record(runs, rec)
+    return p, rec
+
+
+def finish_record(data_dir, rec, rc):
+    rec.update({"state": "finished", "exit_code": rc, "ended_at": time.time()})
+    write_record(os.path.join(data_dir, "runs"), rec)
+
+
+def write_record(runs, rec):
+    with open(os.path.join(runs, rec["run_id"] + ".json"), "w", encoding="utf-8") as fh:
+        json.dump(rec, fh)
+
+
+def tasklist_alive(pid):
+    """Process existence as seen by tasklist (the brief requires tasklist-based assertions)."""
+    p = subprocess.run(["tasklist", "/FI", "PID eq {}".format(pid), "/FO", "CSV", "/NH"], capture_output=True,
+                       text=True, check=False)
+    return '"{}"'.format(pid) in p.stdout
+
+
+def wait_dead(pids, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not any(tasklist_alive(p) for p in pids):
+            return True
+        time.sleep(0.3)
+    return not any(tasklist_alive(p) for p in pids)
+
+
+def read_mock_log(project):
+    p = os.path.join(project, ".mock-agy", "log.jsonl")
+    if not os.path.isfile(p):
+        return []
+    with open(p, encoding="utf-8") as fh:
+        return [json.loads(l) for l in fh if l.strip()]
+
+
+def wait_for_child(project, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for e in read_mock_log(project):
+            if "grandchild_pid" in e:
+                return e
+        time.sleep(0.2)
+    return None
+
+
+def kill_tree(pid):
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
