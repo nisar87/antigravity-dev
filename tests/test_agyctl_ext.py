@@ -128,18 +128,24 @@ class SimulatedSetupTests(unittest.TestCase):
                      'Resets in 2h0m0s.\nAGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429}\n')
         rc, d, so, _ = H.run_ctl(["quota-record", "--stderr-file", p, "--model", "gemini-4-hydrogen-high"], self.env)
         self.assertEqual(d["event"], "quota_exhausted")
+        self.assertEqual(d["pool"], "Gemini Models")
         self.assertEqual(d["reset_in_seconds"], 7200)
         rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], self.env)
         self.assertEqual(rc, 8)
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--pool", "gemini-argon"], self.env)
+        self.assertEqual(d["reason"], "limit_hit")
+        rc, d, so, _ = H.run_ctl(["quota-gate", "--pool", "Claude and GPT models"], self.env)
         self.assertEqual(rc, 0, "other pools are not blocked")
 
     def test_doctor_and_ensure_actions(self):
         rc, d, so, _ = H.run_ctl(["doctor", "--fast"], self.env)
         self.assertIn("setup_needed", d["problems"])
         rc, d, so, _ = H.run_ctl(["ensure"], self.env)
-        self.assertEqual(d["actions"], ["restart_claude"], so)
+        self.assertIn("restart_claude", d["actions"], so)
+        self.assertIn("consent_add_dependency_marketplace", d["actions"], so)
         self.assertTrue(d["details"]["setup"]["changed"])
+        s = self.read_settings()
+        s["extraKnownMarketplaces"] = {"agent-delegation-mcp": {"source": {"source": "github", "repo": "artcar12/agent-delegation-mcp"}}}
+        self.write_settings(s)
         guard = os.path.join(self.data, "bin", "agy-guard.exe")
         env = dict(self.env, AGY_BIN=guard)
         rc, d, so, _ = H.run_ctl(["ensure"], env)
@@ -333,6 +339,233 @@ class SimulatedProjectTests(unittest.TestCase):
         rc, d, so, _ = H.run_ctl(["security-check", self.proj], dict(self.env, AGY_BIN=guard,
                                                                      AGY_GUARD_ENV_MODE="inherit"))
         self.assertEqual(rc, 9)
+
+
+class SimulatedQuotaAndModelTests(unittest.TestCase):
+    """SIMULATED: two-pool usage, config, quota-gate, models --select, usage-snapshot, outcome, marketplace."""
+
+    def setUp(self):
+        self.data = H.new_dir("qdata")
+        self.proj = H.make_project(with_config=False)
+        self.settings = os.path.join(self.data, "cfg", "settings.json")
+        os.makedirs(os.path.dirname(self.settings))
+        self.env = H.ctl_env(self.data, self.settings)
+
+    def tearDown(self):
+        H.rmtree(self.data)
+        H.rmtree(self.proj)
+
+    def _scn_env(self, scenario):
+        H.set_scenario(self.proj, scenario)
+        return dict(self.env, MOCK_AGY_SCENARIO=os.path.join(self.proj, ".mock-agy", "scenario.json"))
+
+    def test_config_get_set(self):
+        rc, d, so, _ = H.run_ctl(["config", "get", "reserve.Gemini Models"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["value"], 0.15)
+        rc, d, so, _ = H.run_ctl(["config", "set", "reserve.Gemini Models", "0.25"], self.env)
+        self.assertEqual(rc, 0, so)
+        rc, d, so, _ = H.run_ctl(["config", "get", "reserve.Gemini Models"], self.env)
+        self.assertEqual(d["value"], 0.25)
+        rc, d, so, _ = H.run_ctl(["config", "set", "allow_xhigh", "true"], self.env)
+        self.assertEqual(rc, 0, so)
+        rc, d, so, _ = H.run_ctl(["config", "get", "allow_xhigh"], self.env)
+        self.assertTrue(d["value"])
+
+    def test_quota_gate_unknown_below_reserve_and_limit_hit(self):
+        # 1. Unknown: malformed output -> block
+        env = self._scn_env({"usage": "malformed"})
+        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        self.assertEqual(rc, 8, so)
+        self.assertTrue(d["blocked"])
+        self.assertEqual(d["reason"], "quota_unknown")
+
+        # 2. Unknown: missing 5h bucket -> block
+        env = self._scn_env({"usage": {"groups": {"Gemini Models": {"weekly": 0.9, "omit_5h": True}}}})
+        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        self.assertEqual(rc, 8, so)
+        self.assertEqual(d["reason"], "quota_unknown")
+
+        # 3. Unknown: error exit -> block
+        env = self._scn_env({"usage": {"error": "usage failed", "exit": 2}})
+        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        self.assertEqual(rc, 8, so)
+        self.assertEqual(d["reason"], "quota_unknown")
+
+        # 3b. Unknown: timeout -> block
+        env_to = dict(self._scn_env({"usage": {"timeout": 3}}), AGYCTL_USAGE_TIMEOUT="0.5")
+        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env_to)
+        self.assertEqual(rc, 8, so)
+        self.assertEqual(d["reason"], "quota_unknown")
+
+        # 4. Below reserve (<= 0.15) -> block with resume_after_utc
+        env = self._scn_env({"usage": {"groups": {
+            "Gemini Models": {"weekly": 0.8, "5h": 0.15, "5h_reset": "2026-12-10T10:00:00Z"},
+            "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
+        }}})
+        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        self.assertEqual(rc, 8, so)
+        self.assertEqual(d["reason"], "below_reserve")
+        self.assertEqual(d["resume_after_utc"], "2026-12-10T10:00:00Z")
+
+        # 5. Limit hit via per-model 429 -> block until reset then unblock
+        env = self._scn_env({
+            "usage": {"groups": {"Gemini Models": {"weekly": 0.9, "5h": 0.9}}},
+            "model_429": ["gemini-4-hydrogen-medium"],
+        })
+        p = subprocess.run([sys.executable, H.MOCK, "--model", "gemini-4-hydrogen-medium", "--print", "hi"],
+                           cwd=self.proj, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 3)
+        errp = os.path.join(self.data, "err429.txt")
+        with open(errp, "w", encoding="utf-8") as fh:
+            fh.write(p.stderr)
+        rc, d, so, _ = H.run_ctl(["quota-record", "--stderr-file", errp, "--model", "gemini-4-hydrogen-medium"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["pool"], "Gemini Models")
+        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        self.assertEqual(rc, 8, so)
+        self.assertEqual(d["reason"], "limit_hit")
+        qp = os.path.join(self.data, "quota.json")
+        with open(qp, encoding="utf-8") as fh:
+            q = json.load(fh)
+        q["pools"]["Gemini Models"]["reset_utc"] = "2000-01-01T00:00:00Z"
+        with open(qp, "w", encoding="utf-8") as fh:
+            json.dump(q, fh)
+        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        self.assertEqual(rc, 0, so)
+
+    def test_quota_record_overage_treated_as_limit(self):
+        errp = os.path.join(self.data, "overage.txt")
+        with open(errp, "w", encoding="utf-8") as fh:
+            fh.write("Please enable overage or upgrade your subscription to continue.\n")
+        rc, d, so, _ = H.run_ctl(["quota-record", "--stderr-file", errp, "--model", "claude-sonnet-5-5-medium"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["event"], "quota_exhausted")
+        self.assertEqual(d["pool"], "Claude and GPT models")
+        self.assertIn("billing_note", d)
+
+    def test_models_select_pool_switch_and_all_blocked(self):
+        env = self._scn_env({"usage": {"groups": {
+            "Gemini Models": {"weekly": 0.10, "5h": 0.90, "weekly_reset": "2026-12-17T00:00:00Z"},
+            "Claude and GPT models": {"weekly": 0.90, "5h": 0.90},
+        }}})
+        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "feature", "--complexity", "normal"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["model"], "claude-sonnet-5-5-medium")
+        self.assertEqual(d["pool"], "Claude and GPT models")
+
+        # Both pools blocked -> exit 8 with earliest resume time
+        env = self._scn_env({"usage": {"groups": {
+            "Gemini Models": {"weekly": 0.10, "5h": 0.90, "weekly_reset": "2026-12-17T00:00:00Z"},
+            "Claude and GPT models": {"weekly": 0.90, "5h": 0.05, "5h_reset": "2026-12-10T09:00:00Z"},
+        }}})
+        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "feature", "--complexity", "normal"], env)
+        self.assertEqual(rc, 8, so)
+        self.assertEqual(d["resume_after_utc"], "2026-12-10T09:00:00Z")
+
+    def test_models_select_escalation_and_bounds(self):
+        env = self._scn_env({})
+        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "fix", "--complexity", "simple"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["model"], "gemini-4-hydrogen-low")
+
+        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "fix", "--complexity", "normal"], env)
+        self.assertEqual(d["model"], "gemini-4-hydrogen-medium")
+
+        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "fix", "--complexity", "normal", "--failures", "1"], env)
+        self.assertEqual(d["model"], "gemini-4-carbon-medium")
+        self.assertFalse(any(m.endswith("-high") for m in d["candidates"]))
+        self.assertFalse(any(m.endswith("-xhigh") for m in d["candidates"]))
+
+        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "fix", "--complexity", "normal", "--failures", "2"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertTrue(any(m.endswith("-high") for m in d["candidates"]))
+        self.assertFalse(any(m.endswith("-xhigh") for m in d["candidates"]))
+
+        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "arch", "--complexity", "complex"], env)
+        self.assertEqual(d["model"], "gemini-4-carbon-medium")
+        self.assertTrue(any(m.endswith("-high") for m in d["candidates"]))
+        self.assertFalse(any(m.endswith("-xhigh") for m in d["candidates"]))
+
+    def test_outcome_deltas_and_learning(self):
+        H.run_ctl(["init-project", self.proj], self.env)
+        for it in (1, 2, 3):
+            env_b = self._scn_env({"usage": {"groups": {
+                "Gemini Models": {"weekly": 0.90, "5h": 0.90},
+                "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
+            }}})
+            rc, d, so, _ = H.run_ctl(["usage-snapshot", self.proj, "--iteration", str(it), "--label", "before"], env_b)
+            self.assertEqual(rc, 0, so)
+            env_a = self._scn_env({"usage": {"groups": {
+                "Gemini Models": {"weekly": 0.88, "5h": 0.85},
+                "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
+            }}})
+            rc, d, so, _ = H.run_ctl(["usage-snapshot", self.proj, "--iteration", str(it), "--label", "after"], env_a)
+            self.assertEqual(rc, 0, so)
+            rc, d, so, _ = H.run_ctl(["outcome", self.proj, "--iteration", str(it),
+                                      "--model", "gemini-4-hydrogen-low", "--category", "bugfix", "--result", "pass"], env_a)
+            self.assertEqual(rc, 0, so)
+            self.assertEqual(d["deltas"]["Gemini Models"]["5h"], 0.05)
+            self.assertEqual(d["deltas"]["Gemini Models"]["weekly"], 0.02)
+            if it < 3:
+                rc, s, _, _ = H.run_ctl(["models", "--select", "--category", "bugfix", "--complexity", "normal"], env_a)
+                self.assertEqual(s["model"], "gemini-4-hydrogen-medium", "must not lower before 3 clean passes")
+
+        # After 3 clean passes, normal starts at gemini-4-hydrogen-low
+        env_ok = self._scn_env({})
+        rc, s, so, _ = H.run_ctl(["models", "--select", "--category", "bugfix", "--complexity", "normal"], env_ok)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(s["model"], "gemini-4-hydrogen-low")
+        # Failure escalation still applies on top of learned start
+        rc, s, so, _ = H.run_ctl(["models", "--select", "--category", "bugfix", "--complexity", "normal", "--failures", "1"], env_ok)
+        self.assertEqual(s["model"], "gemini-4-hydrogen-medium")
+
+    def test_ensure_marketplace_and_add_dependency(self):
+        with open(self.settings, "w", encoding="utf-8") as fh:
+            json.dump({"env": {}}, fh)
+        rc, d, so, _ = H.run_ctl(["ensure"], self.env)
+        self.assertIn("consent_add_dependency_marketplace", d["actions"], so)
+
+        fake_claude = os.path.join(self.data, "fake_claude.py")
+        claude_log = os.path.join(self.data, "claude.log")
+        with open(fake_claude, "w", encoding="utf-8") as fh:
+            fh.write("import json, os, sys\n"
+                     "with open(os.environ['FAKE_CLAUDE_LOG'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                     "print('added')\n")
+        env = dict(self.env, AGYCTL_CLAUDE=fake_claude, FAKE_CLAUDE_LOG=claude_log)
+        rc, d, so, _ = H.run_ctl(["add-dependency-marketplace"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["status"], "planned")
+        self.assertFalse(os.path.exists(claude_log))
+
+        rc, d, so, _ = H.run_ctl(["add-dependency-marketplace", "--yes"], env)
+        self.assertEqual(rc, 0, so)
+        with open(claude_log, encoding="utf-8") as fh:
+            calls = [json.loads(line) for line in fh]
+        self.assertEqual(calls, [["plugin", "marketplace", "add", "artcar12/agent-delegation-mcp"]])
+
+
+class RealAgyReadOnlyTests(unittest.TestCase):
+    """REAL: read-only agyctl usage and models --select against the real agy CLI (no dispatch)."""
+
+    def setUp(self):
+        self.data = H.new_dir("realdata")
+        self.env = H.ctl_env(self.data)
+        self.env.pop("AGYCTL_AGY", None)
+
+    def tearDown(self):
+        H.rmtree(self.data)
+
+    def test_real_agy_usage_and_select(self):
+        rc, u, so, se = H.run_ctl(["usage", "--json"], self.env, timeout=60)
+        self.assertEqual(rc, 0, (so, se))
+        self.assertEqual(u["status"], "known", u)
+        self.assertIn("Gemini Models", u["pools"])
+        self.assertIn("Claude and GPT models", u["pools"])
+        rc, d, so, se = H.run_ctl(["models", "--select", "--category", "feature", "--complexity", "normal"],
+                                  self.env, timeout=60)
+        self.assertEqual(rc, 0, (so, se))
+        self.assertEqual(d["model"], "gemini-4-hydrogen-medium")
 
 
 if __name__ == "__main__":

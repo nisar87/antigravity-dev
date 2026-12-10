@@ -29,6 +29,7 @@ Use the Bash tool (not PowerShell) and run each CTL or git command on its own: n
 
 1. `CTL ensure`. For each returned action ask the user ONLY about that action, then act:
    `consent_install_deps` -> ask (say it runs winget and accepts the package/source agreements) -> `CTL install-deps --yes`;
+   `consent_add_dependency_marketplace` -> ask -> `CTL add-dependency-marketplace --yes`;
    `agy_login` -> ask -> `CTL login` (user signs in, then re-run ensure);
    `restart_claude` -> tell the user to restart Claude Code and re-invoke this command, then stop.
    `none` -> continue.
@@ -44,8 +45,9 @@ Use the Bash tool (not PowerShell) and run each CTL or git command on its own: n
 ## Iteration loop
 
 Follow `references/loop.md` for the exact commands of each step. In short, for N = next iteration:
-quota-gate -> preflight -> brief -> models --tier -> dispatch_agy -> check_run until finished -> quota-record + reap
--> audit-pack + targeted reads + test -> finding / progress -> verify (only on your own evidence) -> log -> next.
+usage-snapshot before -> models --select -> quota-gate -> preflight -> brief -> dispatch_agy -> check_run until finished
+-> usage-snapshot after -> quota-record + reap -> audit-pack + targeted reads + test -> finding / progress
+-> verify (only on your own evidence) -> outcome -> log -> next.
 
 Stop (and save state with `CTL state <dir> --status stopped --stop-reason ...`) on: budget reached, exit 5
 (loop_detected / no_progress), exit 8 or a recorded quota block (tell the user the exact reset time from

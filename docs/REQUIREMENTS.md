@@ -63,3 +63,45 @@ marked REAL. Commits: see `docs/DEV-REPORT-1.md`.
 | R-48 | No personal paths / user names in plugins/ (test) | IMPLEMENTED | test_distribution.test_no_personal_paths_or_user_names | PENDING AUDIT |
 | R-49 | Stdlib-only Python; C# 5 guard built with csc v4.0.30319 (documented) | IMPLEMENTED | test_distribution.test_python_is_stdlib_only, test_guard_source_matches_build; README "Building the guard" | PENDING AUDIT |
 | R-50 | Every test labelled SIMULATED or REAL | IMPLEMENTED | test_distribution.test_every_test_class_is_labelled; tests/e2e/run_e2e.py docstring (REAL) | PENDING AUDIT |
+
+## Iteration 12 (two-pool quota + model ladder + usage tracking)
+
+| ID | Requirement | Status | Evidence (test names, commit) | Auditor verdict |
+| --- | --- | --- | --- | --- |
+| R-51 | Two-pool model selection with automatic pool switch when primary pool is blocked | IMPLEMENTED | test_agyctl_ext.test_models_select_pool_switch | PENDING AUDIT |
+| R-52 | `agy usage --json` gate (`quota-gate` checks weekly + 5h remaining fractions and 429 blocks) | IMPLEMENTED | test_agyctl_ext.test_quota_gate_rules; test_agyctl_ext.test_real_agy_usage_and_select (REAL) | PENDING AUDIT |
+| R-53 | 15% default reserve (`reserve.<pool> = 0.15` in `config.json`, configurable via `agyctl config`) | IMPLEMENTED | test_agyctl_ext.test_quota_gate_rules, test_config_get_set | PENDING AUDIT |
+| R-54 | Unknown quota is ALWAYS a blocker (`quota_unknown`, exit 8) | IMPLEMENTED | test_agyctl_ext.test_quota_gate_rules | PENDING AUDIT |
+| R-55 | Pause + preserve state on insufficient quota (exit 8 with `resume_after_utc`, state untouched) | IMPLEMENTED | test_scenarios.test_quota_exhaustion_blocks_and_auto_unblocks | PENDING AUDIT |
+| R-56 | Per-model consumption/outcome tracking (`usage-snapshot`, `outcome`, `model-stats.json`) and learning (>= 3 clean passes lowers start index) | IMPLEMENTED | test_agyctl_ext.test_outcome_deltas_and_learning | PENDING AUDIT |
+| R-57 | Escalation only on complexity or failures (`-high` only if complex or failures >= 2; `-xhigh` never by default) | IMPLEMENTED | test_agyctl_ext.test_models_select_escalation_and_bounds | PENDING AUDIT |
+| R-58 | Default model is Gemini 4 Hydrogen (Medium) for normal tasks | IMPLEMENTED | test_agyctl_ext.test_models_select_escalation_and_bounds, test_real_agy_usage_and_select (REAL) | PENDING AUDIT |
+| R-59 | No paid overage / billing changes ("upgrade your subscription" / "overage" treated purely as limit) | IMPLEMENTED | test_agyctl_ext.test_quota_record_overage_treated_as_limit; docs/SECURITY.md | PENDING AUDIT |
+| R-60 | Claude Pro + Google AI Pro baseline (two-pool quota-aware workflow without paid overages) | IMPLEMENTED | docs/SECURITY.md; config defaults (`DEFAULT_RESERVE = 0.15`, `DEFAULT_LADDER`) | PENDING AUDIT |
+| R-61 | Minimal Claude tokens (incremental briefs, compact `audit-pack`, `<60` line summaries) | IMPLEMENTED | test_agyctl_ext.test_brief_is_compact_and_incremental, test_summary_under_60_lines | PENDING AUDIT |
+| R-62 | `ensure` returns `consent_add_dependency_marketplace` when `extraKnownMarketplaces` lacks `agent-delegation-mcp`; `add-dependency-marketplace --yes` adds it | IMPLEMENTED | test_agyctl_ext.test_ensure_marketplace_and_add_dependency | PENDING AUDIT |
+
+## Code intelligence (iteration 13-14)
+
+| ID | Requirement | Status | Evidence (test names, commit) | Auditor verdict |
+| --- | --- | --- | --- | --- |
+| CI-01 | Code intelligence: repository-wide symbol index (functions, classes, methods) | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-02 | Code intelligence: incremental index update on git diff / changed files | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-03 | Code intelligence: cross-file reference / call-graph lookup | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-04 | Code intelligence: import / dependency graph across modules | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-05 | Code intelligence: definition-to-callers impact analysis before edits | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-06 | Code intelligence: test-to-source mapping for targeted test selection | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-07 | Code intelligence: dead-code and unused-export detection | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-08 | Code intelligence: duplicate-logic / clone detection in changed diffs | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-09 | Code intelligence: AST-based structural search (language-aware) | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-10 | Code intelligence: public API / signature change detection for audit-pack | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-11 | Code intelligence: complexity / nesting hotspot metrics per changed file | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-12 | Code intelligence: context-packed slice extraction for developer briefs | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-13 | Code intelligence: automatic requirement-to-symbol traceability tags | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-14 | Code intelligence: multi-language parser pluggability (Python, JS/TS, C#, Go) | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-15 | Code intelligence: deterministic offline cache under `<data_dir>` | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-16 | Code intelligence: bounded query latency (< 500 ms on medium repos) | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-17 | Code intelligence: safe read-only execution (never executes target repo code) | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-18 | Code intelligence: CLI subcommand `agyctl intel` with JSON output | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-19 | Code intelligence: integration into `brief` and `audit-pack` | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-20 | Code intelligence: SIMULATED + REAL benchmark suite against sample repos | OPEN | iteration 13-14 | PENDING AUDIT |

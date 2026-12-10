@@ -29,10 +29,23 @@ import time
 
 VERSION = "1.5.27 (mock)"
 NORMAL_MODELS = [
+    ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+    ("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+    ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+    ("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+    ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+    ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+    ("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
     ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
     ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
     ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
     ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+    ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+    ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+    ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+    ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+    ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+    ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
 ]
 RENAMED_MODELS = [
     ("gemini-5-helium-high", "Gemini 5 Helium (High)"),
@@ -134,6 +147,11 @@ def run_print(args, cwd, scn):
               "guard_active": os.environ.get("AGY_GUARD_ACTIVE"), "env_keys": sorted(os.environ.keys())})
     if model and model not in [m[0] for m in models]:
         return invalid_model(model, models)
+    m429 = scn.get("model_429") or {}
+    if model and ((isinstance(m429, list) and model in m429) or (isinstance(m429, dict) and model in m429)):
+        sys.stderr.write(QUOTA_TEXT + "\n" + QUOTA_JSON + "\n")
+        sys.stderr.flush()
+        return 3
     rc = 0
     for a in actions:
         if "write" in a:
@@ -169,9 +187,10 @@ def run_print(args, cwd, scn):
             log(cwd, {"invocation": n, "child_pid": os.getpid(), "grandchild_pid": gc.pid})
             time.sleep(secs)
         elif "quota_429" in a:
-            sys.stderr.write(QUOTA_TEXT + "\n" + QUOTA_JSON + "\n")
-            sys.stderr.flush()
-            rc = 3
+            if "model" not in a or a["model"] == model:
+                sys.stderr.write(QUOTA_TEXT + "\n" + QUOTA_JSON + "\n")
+                sys.stderr.flush()
+                rc = 3
         elif "invalid_model" in a:
             return invalid_model(model or "unknown", models)
         elif "crash" in a:
@@ -180,6 +199,71 @@ def run_print(args, cwd, scn):
         elif "exit" in a:
             return int(a["exit"])
     return rc
+
+
+def run_usage(scn):
+    u = scn.get("usage")
+    if u == "malformed":
+        print("{malformed json")
+        return 0
+    if isinstance(u, str):
+        print(u)
+        return 0
+    if isinstance(u, dict):
+        if "timeout" in u:
+            time.sleep(float(u["timeout"]))
+            return 1
+        if "error" in u:
+            print(u["error"], file=sys.stderr)
+            return int(u.get("exit", 1))
+        if "raw" in u:
+            print(json.dumps(u["raw"]))
+            return 0
+    defaults = {
+        "Gemini Models": {
+            "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, "
+                           "Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)",
+            "weekly": 1.0,
+            "5h": 1.0,
+            "weekly_reset": "2026-12-17T02:15:00Z",
+            "5h_reset": "2026-12-10T07:15:00Z",
+        },
+        "Claude and GPT models": {
+            "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+            "weekly": 1.0,
+            "5h": 1.0,
+            "weekly_reset": None,
+            "5h_reset": None,
+        },
+    }
+    overrides = (u or {}).get("groups") if isinstance(u, dict) else None
+    spec = overrides if isinstance(overrides, dict) else defaults
+    groups = []
+    for gname, gcfg in spec.items():
+        base = defaults.get(gname, {})
+        merged = dict(base)
+        if isinstance(gcfg, dict):
+            merged.update(gcfg)
+        buckets = []
+        if not merged.get("omit_weekly") and merged.get("weekly") is not None:
+            bw = {"id": gname.lower().split()[0] + "-weekly", "name": "Weekly Limit Remaining",
+                  "window": "weekly", "remaining_fraction": merged["weekly"]}
+            if merged.get("weekly_reset"):
+                bw["reset_time"] = merged["weekly_reset"]
+            buckets.append(bw)
+        if not merged.get("omit_5h") and merged.get("5h") is not None:
+            b5 = {"id": gname.lower().split()[0] + "-5h", "name": "Five Hour Limit Remaining",
+                  "window": "5h", "remaining_fraction": merged["5h"]}
+            if merged.get("5h_reset"):
+                b5["reset_time"] = merged["5h_reset"]
+            buckets.append(b5)
+        groups.append({
+            "name": gname,
+            "description": merged.get("description", ""),
+            "buckets": buckets,
+        })
+    print(json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": groups}}}))
+    return 0
 
 
 def main():
@@ -192,6 +276,8 @@ def main():
     if "--version" in args:
         print(VERSION)
         return 0
+    if args[:1] == ["usage"]:
+        return run_usage(scn)
     if args[:1] == ["models"]:
         print("Fetching available models...")
         for mid, name in model_list(scn):

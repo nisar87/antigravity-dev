@@ -120,7 +120,7 @@ class SimulatedScenarioTests(unittest.TestCase):
         rc, d, so, _ = H.run_ctl(["quota-record", "--from-run", "run-quota"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(d["event"], "quota_exhausted")
-        self.assertEqual(d["pool"], "gemini")
+        self.assertEqual(d["pool"], "Gemini Models")
         reset = datetime.datetime.fromisoformat(d["reset_utc"].replace("Z", "+00:00"))
         ended = datetime.datetime.fromtimestamp(rec["ended_at"], datetime.timezone.utc)
         self.assertAlmostEqual((reset - ended).total_seconds(), 166 * 3600 + 50 * 60 + 12, delta=2)
@@ -132,11 +132,11 @@ class SimulatedScenarioTests(unittest.TestCase):
         rc, d, so, _ = H.run_ctl(["state", p], self.env)
         self.assertEqual(d["requirements"], {"R1": "OPEN"}, "state preserved")
         _, _, text, _ = H.run_ctl(["summary", p], self.env)
-        self.assertIn("gemini blocked until", text)
+        self.assertIn("Gemini Models blocked until", text)
         qp = os.path.join(self.data, "quota.json")
         with open(qp, encoding="utf-8") as fh:
             q = json.load(fh)
-        q["pools"]["gemini"]["reset_utc"] = "2000-01-01T00:00:00Z"
+        q["pools"]["Gemini Models"]["reset_utc"] = "2000-01-01T00:00:00Z"
         with open(qp, "w", encoding="utf-8") as fh:
             json.dump(q, fh)
         rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-low"], self.env)

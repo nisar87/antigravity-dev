@@ -530,9 +530,32 @@ GIT_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=NUL", "-c", "core.pag
 LOOP_REOPEN_LIMIT = 3
 SUMMARY_MAX_LINES = 59
 
-QUOTA_PATTERNS = ("resource_exhausted", "code 429", "individual quota reached")
+QUOTA_PATTERNS = (
+    "resource_exhausted",
+    "code 429",
+    "individual quota reached",
+    "upgrade your subscription",
+    "overage",
+)
 RESET_RE = re.compile(r"Resets in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?", re.I)
 INVALID_MODEL_RE = re.compile(r'invalid model selection \(--model "([^"]*)"', re.I)
+
+DEFAULT_RESERVE = 0.15
+DEFAULT_LADDER = [
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-carbon-medium",
+    "gemini-4-neon-medium",
+    "claude-sonnet-5-5-medium",
+    "gemini-4-carbon-high",
+    "claude-opus-5-5-medium",
+    "claude-opus-5-5-high",
+]
+DEFAULT_CONFIG = {
+    "reserve": {},
+    "ladder": list(DEFAULT_LADDER),
+    "allow_xhigh": False,
+}
 
 
 # ---------------------------------------------------------------- helpers ---
@@ -669,38 +692,225 @@ def cmd_paths(args):
         "guard_source": GUARD_SRC,
         "guard_installed": guard_dst(args),
         "quota_file": os.path.join(data_dir(args), "quota.json"),
+        "config_file": os.path.join(data_dir(args), "config.json"),
+        "model_stats_file": os.path.join(data_dir(args), "model-stats.json"),
         "manifest": os.path.join(data_dir(args), "setup-manifest.json"),
         "runs_dir": get_runs_dir(),
     })
 
 
-# ------------------------------------------------------------------ models ---
+# ------------------------------------------------------------------ config ---
 
-def model_pool(model_id):
-    m = (model_id or "").lower()
-    if m.startswith("claude-") or m.startswith("gpt-"):
-        return "claude-gpt"
-    if "argon" in m:
-        return "gemini-argon"
-    return "gemini"
+def config_path(args):
+    return os.path.join(data_dir(args), "config.json")
 
 
-def list_agy_models():
+def load_config(args):
+    raw = read_json(config_path(args), {}) or {}
+    cfg = {
+        "reserve": dict(raw.get("reserve") or {}),
+        "ladder": list(raw.get("ladder") or DEFAULT_LADDER),
+        "allow_xhigh": bool(raw.get("allow_xhigh", False)),
+    }
+    return cfg
+
+
+def get_pool_reserve(cfg, pool):
+    reserves = cfg.get("reserve") or {}
+    if pool in reserves:
+        return float(reserves[pool])
+    return float(reserves.get("*", DEFAULT_RESERVE))
+
+
+def cmd_config(args):
+    cfg = load_config(args)
+    if args.action == "get":
+        if not args.key:
+            return out({"ok": True, "config": cfg, "default_reserve": DEFAULT_RESERVE})
+        key = args.key
+        if key.startswith("reserve."):
+            pool = key[len("reserve."):]
+            return out({"ok": True, "key": key, "value": get_pool_reserve(cfg, pool)})
+        if key in cfg:
+            return out({"ok": True, "key": key, "value": cfg[key]})
+        return out({"ok": False, "error": "unknown config key: " + key}, 2)
+    # set
+    if not args.key or args.value is None:
+        return out({"ok": False, "error": "config set requires KEY and VALUE"}, 2)
+    key, raw_val = args.key, args.value
+    if key.startswith("reserve."):
+        pool = key[len("reserve."):]
+        if not pool:
+            return out({"ok": False, "error": "empty pool name in reserve.<pool>"}, 2)
+        try:
+            val = float(raw_val)
+        except ValueError:
+            return out({"ok": False, "error": "reserve must be a float between 0 and 1"}, 2)
+        if not (0.0 <= val <= 1.0):
+            return out({"ok": False, "error": "reserve must be between 0.0 and 1.0"}, 2)
+        cfg.setdefault("reserve", {})[pool] = val
+    elif key == "allow_xhigh":
+        low = raw_val.strip().lower()
+        if low in ("true", "1", "yes"):
+            val = True
+        elif low in ("false", "0", "no"):
+            val = False
+        else:
+            return out({"ok": False, "error": "allow_xhigh must be true or false"}, 2)
+        cfg["allow_xhigh"] = val
+    elif key == "ladder":
+        try:
+            parsed = json.loads(raw_val) if raw_val.strip().startswith("[") else [
+                x.strip() for x in raw_val.split(",") if x.strip()
+            ]
+        except ValueError as exc:
+            return out({"ok": False, "error": "invalid ladder JSON: " + str(exc)}, 2)
+        if not isinstance(parsed, list) or not parsed or not all(isinstance(x, str) and x for x in parsed):
+            return out({"ok": False, "error": "ladder must be a non-empty list of model ids"}, 2)
+        val = parsed
+        cfg["ladder"] = val
+    else:
+        return out({"ok": False, "error": "unsupported config key: " + key}, 2)
+    atomic_write_text(config_path(args), json.dumps(cfg, indent=2) + "\n")
+    return out({"ok": True, "key": key, "value": val, "config": cfg})
+
+
+# ------------------------------------------------------------------- usage ---
+
+def _parse_group_models(desc):
+    m = re.search(r"Models within this group:\s*(.+)", desc or "", re.I)
+    if not m:
+        return []
+    return [x.strip() for x in m.group(1).split(",") if x.strip()]
+
+
+def parse_usage_json(raw_text):
+    try:
+        data = json.loads(raw_text)
+    except ValueError as exc:
+        return {"status": "unknown", "error": "unparsable usage JSON: " + str(exc), "pools": {}}
+    if not isinstance(data, dict):
+        return {"status": "unknown", "error": "usage JSON root is not an object", "pools": {}}
+    groups = ((data.get("command") or {}).get("data") or {}).get("groups")
+    if not isinstance(groups, list) or not groups:
+        return {"status": "unknown", "error": "missing command.data.groups", "pools": {}}
+    pools = {}
+    all_known = True
+    for g in groups:
+        if not isinstance(g, dict) or not isinstance(g.get("name"), str) or not g["name"].strip():
+            all_known = False
+            continue
+        gname = g["name"].strip()
+        models = _parse_group_models(g.get("description") or "")
+        buckets = g.get("buckets")
+        if not isinstance(buckets, list):
+            pools[gname] = {"status": "unknown", "models": models, "error": "missing buckets"}
+            all_known = False
+            continue
+        by_win = {}
+        for b in buckets:
+            if not isinstance(b, dict):
+                continue
+            win = b.get("window")
+            frac = b.get("remaining_fraction")
+            if win in ("weekly", "5h") and isinstance(frac, (int, float)) and not isinstance(frac, bool):
+                by_win[win] = {
+                    "remaining_fraction": float(frac),
+                    "reset_time": b.get("reset_time") if isinstance(b.get("reset_time"), str) else None,
+                }
+        if "weekly" not in by_win or "5h" not in by_win:
+            pools[gname] = {"status": "unknown", "models": models, "error": "missing weekly or 5h bucket"}
+            all_known = False
+            continue
+        pools[gname] = {
+            "status": "known",
+            "models": models,
+            "weekly": by_win["weekly"],
+            "5h": by_win["5h"],
+            "min_remaining": min(by_win["weekly"]["remaining_fraction"], by_win["5h"]["remaining_fraction"]),
+        }
+    return {
+        "status": "known" if (pools and all_known) else "unknown",
+        "fetched_utc": iso(now_utc()),
+        "pools": pools,
+    }
+
+
+def fetch_usage(timeout=None):
+    if timeout is None:
+        try:
+            timeout = float(os.environ.get("AGYCTL_USAGE_TIMEOUT") or 30)
+        except ValueError:
+            timeout = 30
     cmd = tool_cmd("AGYCTL_AGY", "agy")
     if not cmd:
-        return None, "agy not found"
+        return {"status": "unknown", "error": "agy not found", "pools": {}}
+    rc, so, se = run_cmd(cmd + ["usage", "--json"], timeout=timeout)
+    if rc != 0:
+        return {
+            "status": "unknown",
+            "error": (se or so).strip()[-500:] or "agy usage rc={}".format(rc),
+            "pools": {},
+        }
+    return parse_usage_json(so)
+
+
+def cmd_usage(_args):
+    return out(fetch_usage())
+
+
+# ------------------------------------------------------------------ models ---
+
+def model_pool(model_id, usage=None, display_map=None):
+    m = (model_id or "").lower()
+    pools = (usage or {}).get("pools") or {}
+    disp = (display_map or {}).get(model_id) if display_map else None
+    if disp and pools:
+        disp_l = disp.lower()
+        for pname, pinfo in pools.items():
+            for entry in pinfo.get("models") or []:
+                el = entry.lower()
+                if disp_l == el or disp_l.startswith(el + " ("):
+                    return pname
+    if m.startswith("claude-") or m.startswith("gpt-"):
+        for pname in pools:
+            pl = pname.lower()
+            if "claude" in pl or "gpt" in pl:
+                return pname
+        return "Claude and GPT models"
+    if m.startswith("gemini-"):
+        for pname in pools:
+            if "gemini" in pname.lower():
+                return pname
+        return "Gemini Models"
+    return "unknown"
+
+
+def list_agy_models_with_names():
+    cmd = tool_cmd("AGYCTL_AGY", "agy")
+    if not cmd:
+        return None, {}, "agy not found"
     rc, so, se = run_cmd(cmd + ["models"], timeout=60)
     if rc != 0:
-        return None, (se or so).strip()[-500:] or "agy models rc={}".format(rc)
+        return None, {}, (se or so).strip()[-500:] or "agy models rc={}".format(rc)
     ids = []
+    display_map = {}
     for line in so.splitlines():
         line = line.strip()
         if not line or line.lower().startswith(("fetching", "available")):
             continue
-        tok = re.split(r"[\t ]", line, 1)[0].strip().lstrip("-* ")
+        parts = re.split(r"\t+|\s{2,}", line, 1)
+        tok = parts[0].strip().lstrip("-* ")
         if re.match(r"^[a-z0-9][a-z0-9.\-_/]*$", tok, re.I) and "-" in tok:
             ids.append(tok)
-    return ids, None
+            if len(parts) > 1 and parts[1].strip():
+                display_map[tok] = parts[1].strip()
+    return ids, display_map, None
+
+
+def list_agy_models():
+    ids, _display_map, err = list_agy_models_with_names()
+    return ids, err
 
 
 def invalid_models_path(args):
@@ -737,16 +947,22 @@ def pool_blocked(q, pool):
     return None
 
 
-def rank_models(ids, tier, allow_xhigh, excluded):
+def rank_models(ids, tier, allow_xhigh, excluded, usage=None, display_map=None):
     if tier == "simple":
         order = ["-low", "-medium"]
     else:
         order = ["-high"] + (["-xhigh"] if allow_xhigh else [])
     prefer = (os.environ.get("AGYCTL_PREFER_FAMILY") or "hydrogen").lower()
-    allowed_pools = [x.strip() for x in (os.environ.get("AGYCTL_ALLOW_POOLS") or "gemini,gemini-argon").split(",")]
+    allow_env = os.environ.get("AGYCTL_ALLOW_POOLS")
+    allowed_pools = [x.strip() for x in allow_env.split(",")] if allow_env else None
     cands = []
     for mid in ids:
-        if mid in excluded or model_pool(mid) not in allowed_pools:
+        pool = model_pool(mid, usage, display_map)
+        if mid in excluded:
+            continue
+        if allowed_pools is not None and pool not in allowed_pools:
+            continue
+        if allowed_pools is None and not mid.lower().startswith("gemini-"):
             continue
         low = mid.lower()
         if low.endswith("-xhigh") and not allow_xhigh:
@@ -761,25 +977,113 @@ def rank_models(ids, tier, allow_xhigh, excluded):
 
 def pick_model(args, tier="complex", allow_xhigh=False, ids=None):
     err = None
+    display_map = {}
     if ids is None:
-        ids, err = list_agy_models()
+        ids, display_map, err = list_agy_models_with_names()
     if ids is None:
         return None, {"error": err}
     invalid = set(read_json(invalid_models_path(args), []) or [])
     q = load_quota(args)
-    blocked = {m for m in ids if pool_blocked(q, model_pool(m))}
-    ranked = rank_models(ids, tier, allow_xhigh, invalid | blocked)
+    blocked = {m for m in ids if pool_blocked(q, model_pool(m, None, display_map))}
+    ranked = rank_models(ids, tier, allow_xhigh, invalid | blocked, None, display_map)
     info = {"models": ids, "tier": tier, "excluded_invalid": sorted(invalid & set(ids)),
             "excluded_quota_blocked": sorted(blocked), "candidates": ranked}
     return (ranked[0] if ranked else None), info
 
 
+def model_stats_path(args):
+    return os.path.join(data_dir(args), "model-stats.json")
+
+
+def load_model_stats(args):
+    st = read_json(model_stats_path(args), {"by_model_category": {}}) or {"by_model_category": {}}
+    if not isinstance(st.get("by_model_category"), dict):
+        st["by_model_category"] = {}
+    return st
+
+
+def select_model(args):
+    cfg = load_config(args)
+    ids, display_map, err = list_agy_models_with_names()
+    if ids is None:
+        return {"ok": False, "error": err}, 6
+    id_set = set(ids)
+    invalid = set(read_json(invalid_models_path(args), []) or [])
+    allow_xhigh = bool(cfg.get("allow_xhigh", False)) or bool(getattr(args, "allow_xhigh", False))
+    complexity = getattr(args, "complexity", None) or "normal"
+    failures = max(0, int(getattr(args, "failures", 0) or 0))
+    category = getattr(args, "category", None) or "general"
+
+    candidates = []
+    for mid in cfg["ladder"]:
+        if mid not in id_set or mid in invalid:
+            continue
+        low = mid.lower()
+        if low.endswith("-xhigh") and not allow_xhigh:
+            continue
+        if low.endswith("-high") and not (complexity == "complex" or failures >= 2):
+            continue
+        candidates.append(mid)
+    if not candidates:
+        return {"ok": False, "error": "no eligible ladder candidates present in agy models"}, 6
+
+    base_idx = {"simple": 0, "normal": 1, "complex": 2}[complexity]
+    learned_from = None
+    stats = load_model_stats(args).get("by_model_category", {})
+    for i in range(min(base_idx, len(candidates))):
+        ent = stats.get("{}::{}".format(candidates[i], category))
+        if ent and ent.get("runs", 0) >= 3 and ent.get("fails", 0) == 0 and ent.get("passes", 0) >= 3:
+            base_idx = i
+            learned_from = candidates[i]
+            break
+
+    start_idx = min(base_idx + failures, len(candidates) - 1)
+    usage = fetch_usage()
+    q = load_quota(args)
+    blocked_details = []
+    for idx in range(start_idx, len(candidates)):
+        mid = candidates[idx]
+        pool = model_pool(mid, usage, display_map)
+        gate = check_pool_gate(args, cfg, usage, q, pool, model=mid)
+        if not gate["blocked"]:
+            reasons = ["complexity=" + complexity, "failures=" + str(failures)]
+            if learned_from:
+                reasons.append("learned_cheaper=" + learned_from)
+            if idx > start_idx:
+                reasons.append("switched_pool=" + pool)
+            return {
+                "ok": True,
+                "model": mid,
+                "pool": pool,
+                "reason": ", ".join(reasons),
+                "start_index": start_idx,
+                "candidates": candidates,
+            }, 0
+        blocked_details.append(gate)
+
+    resumes = [(parse_iso(g.get("resume_after_utc")), g.get("resume_after_utc"))
+               for g in blocked_details if g.get("resume_after_utc")]
+    resumes = [(dt, raw) for dt, raw in resumes if dt is not None]
+    earliest = min(resumes, key=lambda x: x[0])[1] if resumes else None
+    return {
+        "ok": False,
+        "blocked": True,
+        "reason": "all_candidates_blocked",
+        "resume_after_utc": earliest,
+        "candidates": candidates[start_idx:],
+        "details": blocked_details,
+    }, 8
+
+
 def cmd_models(args):
+    if getattr(args, "select", False):
+        res, rc = select_model(args)
+        return out(res, rc)
     if not args.pick and not args.tier:
-        ids, err = list_agy_models()
+        ids, display_map, err = list_agy_models_with_names()
         if ids is None:
             return out({"ok": False, "error": err}, 1)
-        return out({"ok": True, "models": ids, "pools": {m: model_pool(m) for m in ids}})
+        return out({"ok": True, "models": ids, "pools": {m: model_pool(m, None, display_map) for m in ids}})
     picked, info = pick_model(args, args.tier or "complex", args.allow_xhigh)
     info["picked"] = picked
     info["ok"] = picked is not None
@@ -847,17 +1151,22 @@ def cmd_quota_record(args):
         m = re.search(r'--model "?([^"\s]+)', text)
         model = m.group(1) if m else (os.environ.get("AGY_MCP_MODEL") or "")
     res["model"] = res.get("model") or model
-    res["pool"] = model_pool(model)
+    usage = fetch_usage()
+    _, display_map, _ = list_agy_models_with_names()
+    res["pool"] = model_pool(model, usage, display_map)
     res["ok"] = True
     if res["event"] == "quota_exhausted":
         q = load_quota(args, auto_unblock=False)
         q["pools"][res["pool"]] = {"blocked": True, "reset_utc": res["reset_utc"], "model": model,
                                    "recorded_utc": iso(now_utc()), "line": res.get("line", ""),
-                                   "reset_assumed": bool(res.get("reset_assumed"))}
+                                   "reset_assumed": bool(res.get("reset_assumed")),
+                                   "note": "limit_only_no_billing_or_overage_action"}
         q["history"].append({"utc": iso(now_utc()), "pool": res["pool"], "event": "blocked",
                              "reset_utc": res["reset_utc"]})
         q["history"] = q["history"][-50:]
         atomic_write_text(quota_path(args), json.dumps(q, indent=2))
+        if any(w in text.lower() for w in ("upgrade your subscription", "overage")):
+            res["billing_note"] = "ignored subscription/overage prompt; treated as limit only"
     elif res["event"] == "invalid_model":
         inv = set(read_json(invalid_models_path(args), []) or [])
         inv.add(res["model"])
@@ -882,18 +1191,161 @@ def resolve_gate_model(args):
         return None
 
 
+def check_pool_gate(args, cfg, usage, q, pool, model=None):
+    ent = pool_blocked(q, pool)
+    if ent:
+        reset_raw = ent.get("reset_utc")
+        reset = parse_iso(reset_raw)
+        return {
+            "blocked": True,
+            "reason": "limit_hit",
+            "pool": pool,
+            "model": model,
+            "resume_after_utc": reset_raw,
+            "reset_utc": reset_raw,
+            "resume_after_local": reset.astimezone().strftime("%Y-%m-%d %H:%M %Z") if reset else None,
+            "rule": "do not dispatch; never use force=True; never change billing",
+        }
+    pinfo = (usage.get("pools") or {}).get(pool)
+    if not pinfo or pinfo.get("status") != "known":
+        return {
+            "blocked": True,
+            "reason": "quota_unknown",
+            "pool": pool,
+            "model": model,
+            "resume_after_utc": None,
+            "rule": "do not dispatch when quota is unknown; never use force=True",
+        }
+    reserve = get_pool_reserve(cfg, pool)
+    w = pinfo["weekly"]["remaining_fraction"]
+    h5 = pinfo["5h"]["remaining_fraction"]
+    min_rem = min(w, h5)
+    if min_rem <= reserve:
+        failing_resets = []
+        if w <= reserve and pinfo["weekly"].get("reset_time"):
+            failing_resets.append(pinfo["weekly"]["reset_time"])
+        if h5 <= reserve and pinfo["5h"].get("reset_time"):
+            failing_resets.append(pinfo["5h"]["reset_time"])
+        parsed = [(parse_iso(r), r) for r in failing_resets]
+        parsed = [(dt, r) for dt, r in parsed if dt is not None]
+        resume = max(parsed, key=lambda x: x[0])[1] if parsed else (failing_resets[0] if failing_resets else None)
+        return {
+            "blocked": True,
+            "reason": "below_reserve",
+            "pool": pool,
+            "model": model,
+            "min_remaining": min_rem,
+            "reserve": reserve,
+            "resume_after_utc": resume,
+            "rule": "do not dispatch below reserve; never use force=True; never change billing",
+        }
+    return {
+        "blocked": False,
+        "pool": pool,
+        "model": model,
+        "min_remaining": min_rem,
+        "reserve": reserve,
+    }
+
+
 def cmd_quota_gate(args):
     q = load_quota(args)
+    cfg = load_config(args)
+    usage = fetch_usage()
     model = resolve_gate_model(args)
-    pools = [args.pool] if args.pool else ([model_pool(model)] if model else ["gemini"])
-    for pool in pools:
-        ent = pool_blocked(q, pool)
-        if ent:
-            reset = parse_iso(ent.get("reset_utc"))
-            return out({"blocked": True, "pool": pool, "model": model, "reset_utc": ent.get("reset_utc"),
-                        "resume_after_local": reset.astimezone().strftime("%Y-%m-%d %H:%M %Z") if reset else None,
-                        "rule": "do not dispatch; never use force=True; never change billing"}, 8)
-    return out({"blocked": False, "pools_checked": pools, "model": model})
+    if args.pool:
+        pool = args.pool
+    elif model:
+        _, display_map, _ = list_agy_models_with_names()
+        pool = model_pool(model, usage, display_map)
+    else:
+        pool = "Gemini Models"
+    gate = check_pool_gate(args, cfg, usage, q, pool, model=model)
+    return out(gate, 8 if gate["blocked"] else 0)
+
+
+def cmd_usage_snapshot(args):
+    proj = norm_project(args.project_dir)
+    st = load_state(proj)
+    usage = fetch_usage()
+    pools_snap = {}
+    for pname, pinfo in (usage.get("pools") or {}).items():
+        if pinfo.get("status") == "known":
+            pools_snap[pname] = {
+                "weekly": pinfo["weekly"]["remaining_fraction"],
+                "5h": pinfo["5h"]["remaining_fraction"],
+            }
+    snaps = st.setdefault("usage_snapshots", {})
+    it_snaps = snaps.setdefault(str(args.iteration), {})
+    it_snaps[args.label] = {
+        "utc": iso(now_utc()),
+        "status": usage.get("status"),
+        "pools": pools_snap,
+    }
+    save_state(args, proj, st)
+    return out({
+        "ok": True,
+        "iteration": args.iteration,
+        "label": args.label,
+        "status": usage.get("status"),
+        "pools": pools_snap,
+    })
+
+
+def cmd_outcome(args):
+    proj = norm_project(args.project_dir)
+    st = load_state(proj)
+    snaps = (st.get("usage_snapshots") or {}).get(str(args.iteration)) or {}
+    before = (snaps.get("before") or {}).get("pools") or {}
+    after = (snaps.get("after") or {}).get("pools") or {}
+    deltas = {}
+    for pname in sorted(set(before) & set(after)):
+        dw = round(max(0.0, before[pname]["weekly"] - after[pname]["weekly"]), 6)
+        d5 = round(max(0.0, before[pname]["5h"] - after[pname]["5h"]), 6)
+        deltas[pname] = {"weekly": dw, "5h": d5}
+
+    stats = load_model_stats(args)
+    key = "{}::{}".format(args.model, args.category)
+    ent = stats["by_model_category"].setdefault(key, {
+        "model": args.model,
+        "category": args.category,
+        "runs": 0,
+        "passes": 0,
+        "fails": 0,
+        "pool_consumption": {},
+    })
+    ent["runs"] += 1
+    if args.result == "pass":
+        ent["passes"] += 1
+    else:
+        ent["fails"] += 1
+    for pname, d in deltas.items():
+        pc = ent["pool_consumption"].setdefault(pname, {
+            "weekly_total": 0.0,
+            "5h_total": 0.0,
+            "weekly_mean": 0.0,
+            "5h_mean": 0.0,
+        })
+        pc["weekly_total"] = round(pc["weekly_total"] + d["weekly"], 6)
+        pc["5h_total"] = round(pc["5h_total"] + d["5h"], 6)
+        pc["weekly_mean"] = round(pc["weekly_total"] / ent["runs"], 6)
+        pc["5h_mean"] = round(pc["5h_total"] / ent["runs"], 6)
+    atomic_write_text(model_stats_path(args), json.dumps(stats, indent=2) + "\n")
+
+    delta_str = ", ".join(
+        "{}(5h:{:.4f}, w:{:.4f})".format(p, d["5h"], d["weekly"]) for p, d in sorted(deltas.items())
+    ) or "no_usage_delta"
+    append_md(proj, "HISTORY.md", "- {} iteration {}: outcome {} model={} category={} delta=[{}]".format(
+        iso(now_utc()), args.iteration, args.result, args.model, args.category, delta_str))
+    return out({
+        "ok": True,
+        "iteration": args.iteration,
+        "model": args.model,
+        "category": args.category,
+        "result": args.result,
+        "deltas": deltas,
+        "stats": ent,
+    })
 
 
 # ------------------------------------------------------------ setup/doctor ---
@@ -1078,6 +1530,11 @@ def doctor_report(args, fast):
                        "up_to_date": os.path.isfile(gdst) and os.path.isfile(GUARD_SRC)
                        and file_sha256(gdst) == file_sha256(GUARD_SRC)}
     checks["session"] = {"AGY_BIN_active": os.path.normcase(os.environ.get("AGY_BIN", "")) == os.path.normcase(gdst)}
+    ekm = (data or {}).get("extraKnownMarketplaces")
+    has_dep_mp = isinstance(ekm, dict) and (
+        "agent-delegation-mcp" in ekm or any("agent-delegation-mcp" in json.dumps(v) for v in ekm.values())
+    )
+    checks["dependency_marketplace_present"] = has_dep_mp
     checks["agent_delegation_installed"] = plugin_installed(args, "agent-delegation@agent-delegation-mcp")
     return checks
 
@@ -1130,6 +1587,12 @@ def cmd_ensure(args):
         if rc != 0:
             return out({"ok": False, "actions": ["setup_failed"], "details": details}, rc)
         c = doctor_report(args, True)
+    if not c["dependency_marketplace_present"]:
+        actions.append("consent_add_dependency_marketplace")
+        details["dependency_marketplace"] = (
+            "settings extraKnownMarketplaces has no entry for agent-delegation-mcp; "
+            "run add-dependency-marketplace --yes"
+        )
     if not c["agent_delegation_installed"]:
         details["agent_delegation"] = "not found in installed_plugins.json of this config dir"
     if not c["session"]["AGY_BIN_active"]:
@@ -1137,6 +1600,29 @@ def cmd_ensure(args):
     if not actions:
         actions = ["none"]
     return out({"ok": actions == ["none"], "actions": actions, "details": details})
+
+
+def cmd_add_dependency_marketplace(args):
+    claude_cmd = tool_cmd("AGYCTL_CLAUDE", "claude")
+    sub_args = ["plugin", "marketplace", "add", "artcar12/agent-delegation-mcp"]
+    if not args.yes:
+        return out({
+            "ok": True,
+            "yes": False,
+            "status": "planned",
+            "command": (claude_cmd or ["claude"]) + sub_args,
+        })
+    if not claude_cmd:
+        return out({"ok": False, "error": "claude not found"}, 1)
+    rc, so, se = run_cmd(claude_cmd + sub_args, timeout=120)
+    return out({
+        "ok": rc == 0,
+        "yes": True,
+        "rc": rc,
+        "command": claude_cmd + sub_args,
+        "stdout": so.strip(),
+        "stderr": se.strip(),
+    }, 0 if rc == 0 else 1)
 
 
 def cmd_install_deps(args):
@@ -2069,10 +2555,30 @@ def build_parser():
     sp("reap", cmd_reap)
 
     sp("paths", cmd_paths)
+    p = sp("usage", cmd_usage)
+    p.add_argument("--json", action="store_true")
+    p = sp("config", cmd_config)
+    p.add_argument("action", choices=["get", "set"])
+    p.add_argument("key", nargs="?")
+    p.add_argument("value", nargs="?")
     p = sp("models", cmd_models)
     p.add_argument("--pick", action="store_true")
     p.add_argument("--tier", choices=["simple", "complex"])
     p.add_argument("--allow-xhigh", action="store_true")
+    p.add_argument("--select", action="store_true")
+    p.add_argument("--category", default="general")
+    p.add_argument("--complexity", choices=["simple", "normal", "complex"], default="normal")
+    p.add_argument("--failures", type=int, default=0)
+    p = sp("add-dependency-marketplace", cmd_add_dependency_marketplace)
+    p.add_argument("--yes", action="store_true")
+    p = sp("usage-snapshot", cmd_usage_snapshot, True)
+    p.add_argument("--iteration", type=int, required=True)
+    p.add_argument("--label", choices=["before", "after"], required=True)
+    p = sp("outcome", cmd_outcome, True)
+    p.add_argument("--iteration", type=int, required=True)
+    p.add_argument("--model", required=True)
+    p.add_argument("--category", required=True)
+    p.add_argument("--result", choices=["pass", "fail"], required=True)
     p = sp("doctor", cmd_doctor)
     p.add_argument("--fast", action="store_true")
     p = sp("install-deps", cmd_install_deps)
