@@ -1,0 +1,16 @@
+{
+  "pid": 36988,
+  "status": "killed",
+  "taskkill_rc": 0,
+  "taskkill_stdout": "SUCCESS: The process with PID 12064 (child process of PID 30820) has been terminated.\nSUCCESS: The process with PID 30820 (child process of PID 8216) has been terminated.\nSUCCESS: The process with PID 8216 (child process of PID 36988) has been terminated.\nSUCCESS: The process with PID 36988 (child process of PID 33796) has been terminated.",
+  "taskkill_stderr": "",
+  "tracked_pids": [
+    8216,
+    12064,
+    30820,
+    36988
+  ],
+  "remaining_pids": [],
+  "ok": true,
+  "run_id": "it3"
+}

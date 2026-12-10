@@ -1,0 +1,36 @@
+{
+  "ok": true,
+  "dry_run": false,
+  "settings": "<home>\\.antigravity-dev\\test\\it-3\\settings.json",
+  "data_dir": "<home>\\.antigravity-dev\\test\\it-3\\data",
+  "env_changes": {
+    "AGENT_MCP_QUOTA_CHECK_TIMEOUT": {
+      "from": null,
+      "to": "20"
+    },
+    "MCP_TIMEOUT": {
+      "from": null,
+      "to": "60000"
+    },
+    "AGY_MCP_FATAL_PATTERNS": {
+      "from": null,
+      "to": "resource_exhausted,individual quota reached"
+    },
+    "AGY_GUARD_FORCE_JSON": {
+      "from": null,
+      "to": "1"
+    },
+    "AGY_BIN": {
+      "from": null,
+      "to": "<home>\\.antigravity-dev\\test\\it-3\\data\\bin\\agy-guard.exe"
+    },
+    "AGY_MCP_MODEL": {
+      "from": null,
+      "to": "gemini-4-hydrogen-high"
+    }
+  },
+  "guard_copy_needed": true,
+  "model_note": null,
+  "changed": true,
+  "restart_required": true
+}
