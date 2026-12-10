@@ -1,0 +1,8 @@
+{
+  "<home>\\.antigravity-dev\\test\\rc2\\p1": {
+    "project_dir": "<home>\\.antigravity-dev\\test\\rc2\\p1",
+    "requirements": "R1 calc.add(a,b) returns a+b; R2 calc.mul(a,b) returns a*b; tests in test_calc.py pass.",
+    "budget": 3,
+    "saved_at": "2026-12-10T16:53:17Z"
+  }
+}
