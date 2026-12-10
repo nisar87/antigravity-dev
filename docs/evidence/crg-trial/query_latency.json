@@ -1,0 +1,77 @@
+{
+  "cli_ms": {
+    "python_fixture": {
+      "status_json": {
+        "runs_ms": [
+          1797.61,
+          1480.44,
+          1488.32
+        ],
+        "median_ms": 1488.32
+      },
+      "query_callers_of": {
+        "runs_ms": [
+          1462.86,
+          1409.96,
+          1746.02
+        ],
+        "median_ms": 1462.86
+      },
+      "search": {
+        "runs_ms": [
+          1730.54,
+          1516.77,
+          1505.75
+        ],
+        "median_ms": 1516.77
+      },
+      "impact": {
+        "runs_ms": [
+          1470.18,
+          1266.92,
+          1273.19
+        ],
+        "median_ms": 1273.19
+      }
+    },
+    "flask": {
+      "status_json": {
+        "runs_ms": [
+          1580.24,
+          1663.33,
+          1468.01
+        ],
+        "median_ms": 1580.24
+      },
+      "query_callers_of": {
+        "runs_ms": [
+          1287.87,
+          1446.48,
+          1274.82
+        ],
+        "median_ms": 1287.87
+      },
+      "search": {
+        "runs_ms": [
+          1486.05,
+          1552.19,
+          1499.73
+        ],
+        "median_ms": 1499.73
+      },
+      "impact": {
+        "runs_ms": [
+          1472.97,
+          1593.85,
+          1642.49
+        ],
+        "median_ms": 1593.85
+      }
+    }
+  },
+  "mcp_stdio": {
+    "measured": true,
+    "tools_list_ms": 7358.33,
+    "tool_count": 30
+  }
+}

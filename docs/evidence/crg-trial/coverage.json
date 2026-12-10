@@ -1,0 +1,607 @@
+{
+  "csharp": {
+    "symbols": [
+      {
+        "symbol": "SaveAsync",
+        "category": "di",
+        "definition_file": "src/contracts/IStorage.cs",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 5,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/api/OrderController.cs",
+            "src/impl/MemoryStorage.cs",
+            "src/impl/SqlStorage.cs",
+            "src/workers/OrderProcessor.cs",
+            "tests/OrderProcessorTest.cs"
+          ]
+        },
+        "impact_files_count": 7,
+        "crg_context_bytes": 4055,
+        "crg_estimated_tokens_bytes_div_4": 1013.8,
+        "query_seconds": 1.475
+      },
+      {
+        "symbol": "ProcessOrderAsync",
+        "category": "async",
+        "definition_file": "src/workers/OrderProcessor.cs",
+        "callers_of": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/OrderController.cs",
+            "tests/OrderProcessorTest.cs"
+          ],
+          "truth": [
+            "src/api/OrderController.cs",
+            "tests/OrderProcessorTest.cs"
+          ]
+        },
+        "impact_files_count": 3,
+        "crg_context_bytes": 3686,
+        "crg_estimated_tokens_bytes_div_4": 921.5,
+        "query_seconds": 1.38
+      },
+      {
+        "symbol": "HandleOrderCreated",
+        "category": "event_handler",
+        "definition_file": "src/events/OrderAuditHandler.cs",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/di/ServiceRegistry.cs",
+            "tests/EventBusTest.cs"
+          ]
+        },
+        "impact_files_count": 4,
+        "crg_context_bytes": 920,
+        "crg_estimated_tokens_bytes_div_4": 230.0,
+        "query_seconds": 1.308
+      },
+      {
+        "symbol": "ExecuteAudit",
+        "category": "dynamic_ref",
+        "definition_file": "src/plugins/AuditPlugin.cs",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/api/OrderController.cs",
+            "src/plugins/PluginLoader.cs",
+            "tests/PluginLoaderTest.cs"
+          ]
+        },
+        "impact_files_count": 2,
+        "crg_context_bytes": 888,
+        "crg_estimated_tokens_bytes_div_4": 222.0,
+        "query_seconds": 1.289
+      },
+      {
+        "symbol": "CalculateTotal",
+        "category": "direct",
+        "definition_file": "src/utils/PriceCalculator.cs",
+        "callers_of": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/utils/InvoiceBuilder.cs",
+            "src/workers/OrderProcessor.cs",
+            "tests/PriceCalculatorTest.cs"
+          ],
+          "truth": [
+            "src/utils/InvoiceBuilder.cs",
+            "src/workers/OrderProcessor.cs",
+            "tests/PriceCalculatorTest.cs"
+          ]
+        },
+        "impact_files_count": 5,
+        "crg_context_bytes": 5139,
+        "crg_estimated_tokens_bytes_div_4": 1284.8,
+        "query_seconds": 1.607
+      }
+    ],
+    "edge_categories": {
+      "di": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 5
+      },
+      "async": {
+        "found_via_callers_of": true,
+        "tp": 2,
+        "truth_count": 2
+      },
+      "event_handler": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 2
+      },
+      "dynamic_ref": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 3
+      },
+      "direct": {
+        "found_via_callers_of": true,
+        "tp": 3,
+        "truth_count": 3
+      }
+    },
+    "avg_precision": 0.4,
+    "avg_recall": 0.4
+  },
+  "kotlin": {
+    "symbols": [
+      {
+        "symbol": "saveAsync",
+        "category": "di",
+        "definition_file": "src/contracts/Storage.kt",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 5,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/api/OrderController.kt",
+            "src/impl/MemoryStorage.kt",
+            "src/impl/SqlStorage.kt",
+            "src/workers/OrderProcessor.kt",
+            "tests/OrderProcessorTest.kt"
+          ]
+        },
+        "impact_files_count": 0,
+        "crg_context_bytes": 3855,
+        "crg_estimated_tokens_bytes_div_4": 963.8,
+        "query_seconds": 1.264
+      },
+      {
+        "symbol": "processOrderAsync",
+        "category": "async",
+        "definition_file": "src/workers/OrderProcessor.kt",
+        "callers_of": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/OrderController.kt",
+            "tests/OrderProcessorTest.kt"
+          ],
+          "truth": [
+            "src/api/OrderController.kt",
+            "tests/OrderProcessorTest.kt"
+          ]
+        },
+        "impact_files_count": 0,
+        "crg_context_bytes": 3476,
+        "crg_estimated_tokens_bytes_div_4": 869.0,
+        "query_seconds": 1.236
+      },
+      {
+        "symbol": "handleOrderCreated",
+        "category": "event_handler",
+        "definition_file": "src/events/OrderAuditHandler.kt",
+        "callers_of": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/di/ServiceRegistry.kt",
+            "tests/EventBusTest.kt"
+          ],
+          "truth": [
+            "src/di/ServiceRegistry.kt",
+            "tests/EventBusTest.kt"
+          ]
+        },
+        "impact_files_count": 0,
+        "crg_context_bytes": 3453,
+        "crg_estimated_tokens_bytes_div_4": 863.2,
+        "query_seconds": 1.25
+      },
+      {
+        "symbol": "executeAudit",
+        "category": "dynamic_ref",
+        "definition_file": "src/plugins/AuditPlugin.kt",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/api/OrderController.kt",
+            "src/plugins/PluginLoader.kt",
+            "tests/PluginLoaderTest.kt"
+          ]
+        },
+        "impact_files_count": 0,
+        "crg_context_bytes": 842,
+        "crg_estimated_tokens_bytes_div_4": 210.5,
+        "query_seconds": 1.317
+      },
+      {
+        "symbol": "calculateTotal",
+        "category": "direct",
+        "definition_file": "src/utils/PriceCalculator.kt",
+        "callers_of": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/utils/InvoiceBuilder.kt",
+            "src/workers/OrderProcessor.kt",
+            "tests/PriceCalculatorTest.kt"
+          ],
+          "truth": [
+            "src/utils/InvoiceBuilder.kt",
+            "src/workers/OrderProcessor.kt",
+            "tests/PriceCalculatorTest.kt"
+          ]
+        },
+        "impact_files_count": 0,
+        "crg_context_bytes": 4772,
+        "crg_estimated_tokens_bytes_div_4": 1193.0,
+        "query_seconds": 1.27
+      }
+    ],
+    "edge_categories": {
+      "di": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 5
+      },
+      "async": {
+        "found_via_callers_of": true,
+        "tp": 2,
+        "truth_count": 2
+      },
+      "event_handler": {
+        "found_via_callers_of": true,
+        "tp": 2,
+        "truth_count": 2
+      },
+      "dynamic_ref": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 3
+      },
+      "direct": {
+        "found_via_callers_of": true,
+        "tp": 3,
+        "truth_count": 3
+      }
+    },
+    "avg_precision": 0.6,
+    "avg_recall": 0.6
+  },
+  "typescript": {
+    "symbols": [
+      {
+        "symbol": "saveAsync",
+        "category": "di",
+        "definition_file": "src/contracts/storage.ts",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 5,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/api/orderController.ts",
+            "src/impl/memoryStorage.ts",
+            "src/impl/sqlStorage.ts",
+            "src/workers/orderProcessor.ts",
+            "tests/orderProcessor.test.ts"
+          ]
+        },
+        "impact_files_count": 6,
+        "crg_context_bytes": 2729,
+        "crg_estimated_tokens_bytes_div_4": 682.2,
+        "query_seconds": 1.206
+      },
+      {
+        "symbol": "processOrder",
+        "category": "async",
+        "definition_file": "src/workers/orderProcessor.ts",
+        "callers_of": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/orderController.ts",
+            "tests/orderProcessor.test.ts"
+          ],
+          "truth": [
+            "src/api/orderController.ts",
+            "tests/orderProcessor.test.ts"
+          ]
+        },
+        "impact_files_count": 3,
+        "crg_context_bytes": 3510,
+        "crg_estimated_tokens_bytes_div_4": 877.5,
+        "query_seconds": 1.22
+      },
+      {
+        "symbol": "handleOrderCreated",
+        "category": "event_handler",
+        "definition_file": "src/events/orderAuditHandler.ts",
+        "callers_of": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/di/serviceRegistry.ts",
+            "tests/eventBus.test.ts"
+          ],
+          "truth": [
+            "src/di/serviceRegistry.ts",
+            "tests/eventBus.test.ts"
+          ]
+        },
+        "impact_files_count": 2,
+        "crg_context_bytes": 3548,
+        "crg_estimated_tokens_bytes_div_4": 887.0,
+        "query_seconds": 1.343
+      },
+      {
+        "symbol": "executeAudit",
+        "category": "dynamic_ref",
+        "definition_file": "src/plugins/auditPlugin.ts",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/api/orderController.ts",
+            "src/plugins/pluginLoader.ts",
+            "tests/pluginLoader.test.ts"
+          ]
+        },
+        "impact_files_count": 0,
+        "crg_context_bytes": 837,
+        "crg_estimated_tokens_bytes_div_4": 209.2,
+        "query_seconds": 1.387
+      },
+      {
+        "symbol": "calculateTotal",
+        "category": "direct",
+        "definition_file": "src/utils/priceCalculator.ts",
+        "callers_of": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/utils/invoiceBuilder.ts",
+            "src/workers/orderProcessor.ts",
+            "tests/priceCalculator.test.ts"
+          ],
+          "truth": [
+            "src/utils/invoiceBuilder.ts",
+            "src/workers/orderProcessor.ts",
+            "tests/priceCalculator.test.ts"
+          ]
+        },
+        "impact_files_count": 6,
+        "crg_context_bytes": 4861,
+        "crg_estimated_tokens_bytes_div_4": 1215.2,
+        "query_seconds": 1.393
+      }
+    ],
+    "edge_categories": {
+      "di": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 5
+      },
+      "async": {
+        "found_via_callers_of": true,
+        "tp": 2,
+        "truth_count": 2
+      },
+      "event_handler": {
+        "found_via_callers_of": true,
+        "tp": 2,
+        "truth_count": 2
+      },
+      "dynamic_ref": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 3
+      },
+      "direct": {
+        "found_via_callers_of": true,
+        "tp": 3,
+        "truth_count": 3
+      }
+    },
+    "avg_precision": 0.6,
+    "avg_recall": 0.6
+  },
+  "python": {
+    "symbols": [
+      {
+        "symbol": "save_async",
+        "category": "di",
+        "definition_file": "src/contracts/storage.py",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 5,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/api/order_controller.py",
+            "src/impl/memory_storage.py",
+            "src/impl/sql_storage.py",
+            "src/workers/order_processor.py",
+            "tests/test_order_processor.py"
+          ]
+        },
+        "impact_files_count": 6,
+        "crg_context_bytes": 3876,
+        "crg_estimated_tokens_bytes_div_4": 969.0,
+        "query_seconds": 1.323
+      },
+      {
+        "symbol": "process_order",
+        "category": "async",
+        "definition_file": "src/workers/order_processor.py",
+        "callers_of": {
+          "tp": 1,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.5,
+          "predicted": [
+            "tests/test_order_processor.py"
+          ],
+          "truth": [
+            "src/api/order_controller.py",
+            "tests/test_order_processor.py"
+          ]
+        },
+        "impact_files_count": 3,
+        "crg_context_bytes": 2098,
+        "crg_estimated_tokens_bytes_div_4": 524.5,
+        "query_seconds": 1.486
+      },
+      {
+        "symbol": "handle_order_created",
+        "category": "event_handler",
+        "definition_file": "src/events/order_audit_handler.py",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/di/service_registry.py",
+            "tests/test_event_bus.py"
+          ]
+        },
+        "impact_files_count": 2,
+        "crg_context_bytes": 907,
+        "crg_estimated_tokens_bytes_div_4": 226.8,
+        "query_seconds": 1.582
+      },
+      {
+        "symbol": "execute_audit",
+        "category": "dynamic_ref",
+        "definition_file": "src/plugins/audit_plugin.py",
+        "callers_of": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 3,
+          "precision": 0.0,
+          "recall": 0.0,
+          "predicted": [],
+          "truth": [
+            "src/api/order_controller.py",
+            "src/plugins/plugin_loader.py",
+            "tests/test_plugin_loader.py"
+          ]
+        },
+        "impact_files_count": 0,
+        "crg_context_bytes": 845,
+        "crg_estimated_tokens_bytes_div_4": 211.2,
+        "query_seconds": 1.557
+      },
+      {
+        "symbol": "calculate_total",
+        "category": "direct",
+        "definition_file": "src/utils/price_calculator.py",
+        "callers_of": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/utils/invoice_builder.py",
+            "src/workers/order_processor.py",
+            "tests/test_price_calculator.py"
+          ],
+          "truth": [
+            "src/utils/invoice_builder.py",
+            "src/workers/order_processor.py",
+            "tests/test_price_calculator.py"
+          ]
+        },
+        "impact_files_count": 6,
+        "crg_context_bytes": 4808,
+        "crg_estimated_tokens_bytes_div_4": 1202.0,
+        "query_seconds": 1.265
+      }
+    ],
+    "edge_categories": {
+      "di": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 5
+      },
+      "async": {
+        "found_via_callers_of": true,
+        "tp": 1,
+        "truth_count": 2
+      },
+      "event_handler": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 2
+      },
+      "dynamic_ref": {
+        "found_via_callers_of": false,
+        "tp": 0,
+        "truth_count": 3
+      },
+      "direct": {
+        "found_via_callers_of": true,
+        "tp": 3,
+        "truth_count": 3
+      }
+    },
+    "avg_precision": 0.4,
+    "avg_recall": 0.3
+  }
+}

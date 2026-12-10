@@ -731,6 +731,8 @@ def load_config(args):
         "ladder": list(raw.get("ladder") or DEFAULT_LADDER),
         "allow_xhigh": bool(raw.get("allow_xhigh", False)),
     }
+    if isinstance(raw.get("crg_bin"), str):
+        cfg["crg_bin"] = raw["crg_bin"]
     return cfg
 
 
@@ -788,6 +790,9 @@ def cmd_config(args):
             return out({"ok": False, "error": "ladder must be a non-empty list of model ids"}, 2)
         val = parsed
         cfg["ladder"] = val
+    elif key == "crg_bin":
+        val = raw_val.strip()
+        cfg["crg_bin"] = val
     else:
         return out({"ok": False, "error": "unsupported config key: " + key}, 2)
     atomic_write_text(config_path(args), json.dumps(cfg, indent=2) + "\n")
@@ -2818,6 +2823,203 @@ def cmd_security_check(args):
 
 # ------------------------------------------------------------------ parser ---
 
+# ------------------------------------------------------------------- graph ---
+
+def _crg_timeout():
+    try:
+        return max(1, int(os.environ.get("AGYCTL_CRG_TIMEOUT", "20")))
+    except ValueError:
+        return 20
+
+
+def _cap_bytes(text, max_bytes):
+    """Truncate text to at most max_bytes UTF-8 bytes, appending [truncated N bytes]."""
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= max_bytes:
+        return text
+    if max_bytes <= 0:
+        return ""
+    est_omitted = len(raw) - max_bytes
+    marker = f"\n[truncated {est_omitted} bytes]"
+    keep = max(0, max_bytes - len(marker.encode("utf-8")))
+    omitted = len(raw) - keep
+    marker = f"\n[truncated {omitted} bytes]"
+    while len(marker.encode("utf-8")) + keep > max_bytes and keep > 0:
+        keep -= 1
+        omitted = len(raw) - keep
+        marker = f"\n[truncated {omitted} bytes]"
+    head = raw[:keep].decode("utf-8", errors="ignore")
+    if len(marker.encode("utf-8")) > max_bytes:
+        return marker.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
+    return head + marker
+
+
+def _find_crg_bin(args):
+    cfg = load_config(args)
+    configured = cfg.get("crg_bin")
+    if isinstance(configured, str) and configured.strip():
+        p = configured.strip()
+        if os.path.isfile(p):
+            return p, None
+        return None, f"configured crg_bin not found: {p}"
+    found = shutil.which("code-review-graph") or shutil.which("code-review-graph.exe")
+    if found:
+        return found, None
+    return None, "code-review-graph binary absent"
+
+
+def _run_crg(cmd, timeout):
+    try:
+        cp = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        return cp.returncode, cp.stdout, cp.stderr, False
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timeout after {timeout}s", True
+    except OSError as exc:
+        return 1, "", str(exc), False
+
+
+def _graph_freshness(crg_bin, proj, timeout):
+    bad = git_config_problems(proj)
+    if bad:
+        return "ERROR", {"error": "dangerous git config: " + "; ".join(bad)}
+    rc, so, se, timed_out = _run_crg([crg_bin, "status", "--json", "--repo", proj], timeout)
+    if timed_out:
+        return "TIMEOUT", {"error": se}
+    if rc != 0:
+        return "ERROR", {"error": se.strip() or f"status exited {rc}"}
+    try:
+        st = json.loads(so)
+    except ValueError:
+        return "ERROR", {"error": "invalid status JSON"}
+    built_at = st.get("built_at_commit") or ""
+    rc_h, head_out, _ = git(proj, "rev-parse", "HEAD")
+    head = head_out.strip() if rc_h == 0 else ""
+    rc_p, porc_out, _ = git(proj, "status", "--porcelain")
+    dirty_lines = [
+        l for l in (porc_out.splitlines() if rc_p == 0 else [])
+        if l.strip() and ".code-review-graph" not in l
+    ]
+    dirty = bool(dirty_lines)
+    fresh = bool(built_at) and bool(head) and (built_at == head) and (not dirty)
+    return ("FRESH" if fresh else "STALE"), {
+        "built_at_commit": built_at,
+        "git_head": head,
+        "dirty": dirty,
+        "status": st,
+    }
+
+
+def _targeted_search_context(proj, symbol, max_bytes, reason):
+    header = json.dumps({"fallback": "targeted-search", "reason": reason})
+    parts = [header]
+    bad = git_config_problems(proj)
+    if bad:
+        parts.append("git skipped: " + "; ".join(bad))
+        sys.stdout.write(_cap_bytes("\n".join(parts), max_bytes) + "\n")
+        return 0
+    _, diff_stat, _ = git(proj, "diff", "--stat")
+    if diff_stat.strip():
+        parts.append("=== git diff --stat ===\n" + diff_stat.strip())
+    if symbol:
+        _, grep_out, _ = git(proj, "grep", "-n", "-w", symbol)
+        parts.append("=== git grep -n -w " + symbol + " ===\n" + grep_out.strip())
+        matched = sorted({l.split(":", 1)[0] for l in grep_out.splitlines() if ":" in l})
+        for rel in matched[:10]:
+            fp = os.path.join(proj, rel.replace("/", os.sep))
+            if os.path.isfile(fp):
+                with open(fp, encoding="utf-8", errors="replace") as fh:
+                    parts.append(f"=== {rel} ===\n" + fh.read())
+    else:
+        _, ls_out, _ = git(proj, "status", "--short")
+        if ls_out.strip():
+            parts.append("=== git status --short ===\n" + ls_out.strip())
+    sys.stdout.write(_cap_bytes("\n".join(parts), max_bytes) + "\n")
+    return 0
+
+
+def cmd_graph(args):
+    proj = os.path.abspath(args.project_dir)
+    max_bytes = args.max_bytes if args.max_bytes > 0 else 8000
+    timeout = _crg_timeout()
+    crg_bin, missing_reason = _find_crg_bin(args)
+
+    if args.action == "status":
+        if not crg_bin:
+            txt = json.dumps({"ok": False, "state": "ABSENT", "reason": missing_reason})
+            sys.stdout.write(_cap_bytes(txt, max_bytes) + "\n")
+            return 0
+        state, info = _graph_freshness(crg_bin, proj, timeout)
+        txt = json.dumps({"ok": state == "FRESH", "state": state, **info})
+        sys.stdout.write(_cap_bytes(txt, max_bytes) + "\n")
+        return 0
+
+    if args.action == "refresh":
+        if not crg_bin:
+            txt = json.dumps({"ok": False, "state": "ABSENT", "reason": missing_reason})
+            sys.stdout.write(_cap_bytes(txt, max_bytes) + "\n")
+            return 0
+        db_file = os.path.join(proj, ".code-review-graph", "graph.db")
+        subcmd = "update" if os.path.isfile(db_file) else "build"
+        rc, _so, se, timed_out = _run_crg([crg_bin, subcmd, "--repo", proj], timeout)
+        if timed_out:
+            txt = json.dumps({"ok": False, "state": "TIMEOUT", "reason": se})
+            sys.stdout.write(_cap_bytes(txt, max_bytes) + "\n")
+            return 0
+        if rc != 0:
+            txt = json.dumps({"ok": False, "state": "ERROR", "reason": se.strip() or f"{subcmd} exited {rc}"})
+            sys.stdout.write(_cap_bytes(txt, max_bytes) + "\n")
+            return 0
+        state, info = _graph_freshness(crg_bin, proj, timeout)
+        txt = json.dumps({"ok": state == "FRESH", "state": state, **info})
+        sys.stdout.write(_cap_bytes(txt, max_bytes) + "\n")
+        return 0
+
+    # action == "context"
+    if not crg_bin:
+        return _targeted_search_context(proj, args.symbol, max_bytes, missing_reason)
+
+    state, info = _graph_freshness(crg_bin, proj, timeout)
+    if state == "TIMEOUT":
+        return _targeted_search_context(proj, args.symbol, max_bytes, "crg status timeout")
+    if state == "ERROR":
+        return _targeted_search_context(proj, args.symbol, max_bytes, info.get("error", "crg status error"))
+    if state == "STALE":
+        db_file = os.path.join(proj, ".code-review-graph", "graph.db")
+        subcmd = "update" if os.path.isfile(db_file) else "build"
+        rc_r, _so_r, se_r, to_r = _run_crg([crg_bin, subcmd, "--repo", proj], timeout)
+        if to_r:
+            return _targeted_search_context(proj, args.symbol, max_bytes, "crg refresh timeout")
+        if rc_r != 0:
+            return _targeted_search_context(proj, args.symbol, max_bytes, f"crg refresh failed: {se_r.strip()}")
+        state, info = _graph_freshness(crg_bin, proj, timeout)
+        if state != "FRESH":
+            return _targeted_search_context(proj, args.symbol, max_bytes, f"graph {state.lower()} after refresh")
+
+    if args.symbol:
+        qcmd = [crg_bin, "query", "callers_of", args.symbol, "--repo", proj]
+    else:
+        qcmd = [crg_bin, "detect-changes", "--brief", "--repo", proj]
+    rc_q, so_q, se_q, to_q = _run_crg(qcmd, timeout)
+    if to_q:
+        return _targeted_search_context(proj, args.symbol, max_bytes, "crg query timeout")
+    if rc_q != 0:
+        return _targeted_search_context(proj, args.symbol, max_bytes, f"crg query error: {se_q.strip()}")
+    try:
+        parsed = json.loads(so_q)
+    except ValueError:
+        parsed = so_q
+    payload = json.dumps({"source": "graph", "state": "FRESH", "data": parsed})
+    sys.stdout.write(_cap_bytes(payload, max_bytes) + "\n")
+    return 0
+
+
 def add_common(p):
     p.add_argument("--data-dir", dest="data_dir", default=None)
     p.add_argument("--settings", default=None)
@@ -2949,6 +3151,11 @@ def build_parser():
     p = sp("security-check", cmd_security_check)
     p.add_argument("project_dir", nargs="?")
     p.add_argument("--lock", action="store_true")
+    p = sp("graph", cmd_graph)
+    p.add_argument("action", choices=["status", "refresh", "context"])
+    p.add_argument("project_dir")
+    p.add_argument("--symbol", default=None)
+    p.add_argument("--max-bytes", type=int, default=8000)
     return parser
 
 

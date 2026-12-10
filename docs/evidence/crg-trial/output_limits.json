@@ -1,0 +1,25 @@
+{
+  "flask_probes_bytes": {
+    "architecture": {
+      "exit_code": 0,
+      "bytes": 3011
+    },
+    "impact_app_depth5": {
+      "exit_code": 0,
+      "bytes": 144657
+    },
+    "query_callers_Flask": {
+      "exit_code": 0,
+      "bytes": 52384
+    },
+    "search_app": {
+      "exit_code": 0,
+      "bytes": 72620
+    }
+  },
+  "largest_command": "impact_app_depth5",
+  "largest_raw_bytes": 144657,
+  "cap_limit_bytes": 8000,
+  "capped_output_bytes": 8025,
+  "cap_verified": true
+}

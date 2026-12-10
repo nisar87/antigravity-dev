@@ -1,0 +1,55 @@
+{
+  "language": "python",
+  "symbols": [
+    {
+      "symbol": "save_async",
+      "category": "di",
+      "definition_file": "src/contracts/storage.py",
+      "true_caller_files": [
+        "src/api/order_controller.py",
+        "src/impl/memory_storage.py",
+        "src/impl/sql_storage.py",
+        "src/workers/order_processor.py",
+        "tests/test_order_processor.py"
+      ]
+    },
+    {
+      "symbol": "process_order",
+      "category": "async",
+      "definition_file": "src/workers/order_processor.py",
+      "true_caller_files": [
+        "src/api/order_controller.py",
+        "tests/test_order_processor.py"
+      ]
+    },
+    {
+      "symbol": "handle_order_created",
+      "category": "event_handler",
+      "definition_file": "src/events/order_audit_handler.py",
+      "true_caller_files": [
+        "src/di/service_registry.py",
+        "tests/test_event_bus.py"
+      ]
+    },
+    {
+      "symbol": "execute_audit",
+      "category": "dynamic_ref",
+      "definition_file": "src/plugins/audit_plugin.py",
+      "true_caller_files": [
+        "src/api/order_controller.py",
+        "src/plugins/plugin_loader.py",
+        "tests/test_plugin_loader.py"
+      ]
+    },
+    {
+      "symbol": "calculate_total",
+      "category": "direct",
+      "definition_file": "src/utils/price_calculator.py",
+      "true_caller_files": [
+        "src/utils/invoice_builder.py",
+        "src/workers/order_processor.py",
+        "tests/test_price_calculator.py"
+      ]
+    }
+  ]
+}

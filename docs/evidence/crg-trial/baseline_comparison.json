@@ -1,0 +1,554 @@
+{
+  "csharp": {
+    "token_proxy_note": "estimated_tokens = UTF-8 bytes / 4.0 (real model tokens deferred to 14b)",
+    "symbols": [
+      {
+        "symbol": "SaveAsync",
+        "category": "di",
+        "baseline": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/OrderController.cs",
+            "src/impl/MemoryStorage.cs",
+            "src/impl/SqlStorage.cs",
+            "src/workers/OrderProcessor.cs",
+            "tests/OrderProcessorTest.cs"
+          ],
+          "truth": [
+            "src/api/OrderController.cs",
+            "src/impl/MemoryStorage.cs",
+            "src/impl/SqlStorage.cs",
+            "src/workers/OrderProcessor.cs",
+            "tests/OrderProcessorTest.cs"
+          ]
+        },
+        "baseline_context_bytes": 4367,
+        "baseline_estimated_tokens_bytes_div_4": 1091.8,
+        "crg_context_bytes": 4055,
+        "crg_estimated_tokens_bytes_div_4": 1013.8,
+        "grep_seconds": 0.089
+      },
+      {
+        "symbol": "ProcessOrderAsync",
+        "category": "async",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/OrderController.cs",
+            "tests/OrderProcessorTest.cs"
+          ],
+          "truth": [
+            "src/api/OrderController.cs",
+            "tests/OrderProcessorTest.cs"
+          ]
+        },
+        "baseline_context_bytes": 2743,
+        "baseline_estimated_tokens_bytes_div_4": 685.8,
+        "crg_context_bytes": 3686,
+        "crg_estimated_tokens_bytes_div_4": 921.5,
+        "grep_seconds": 0.058
+      },
+      {
+        "symbol": "HandleOrderCreated",
+        "category": "event_handler",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/di/ServiceRegistry.cs",
+            "tests/EventBusTest.cs"
+          ],
+          "truth": [
+            "src/di/ServiceRegistry.cs",
+            "tests/EventBusTest.cs"
+          ]
+        },
+        "baseline_context_bytes": 2129,
+        "baseline_estimated_tokens_bytes_div_4": 532.2,
+        "crg_context_bytes": 920,
+        "crg_estimated_tokens_bytes_div_4": 230.0,
+        "grep_seconds": 0.063
+      },
+      {
+        "symbol": "ExecuteAudit",
+        "category": "dynamic_ref",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.6667,
+          "predicted": [
+            "src/api/OrderController.cs",
+            "tests/PluginLoaderTest.cs"
+          ],
+          "truth": [
+            "src/api/OrderController.cs",
+            "src/plugins/PluginLoader.cs",
+            "tests/PluginLoaderTest.cs"
+          ]
+        },
+        "baseline_context_bytes": 1784,
+        "baseline_estimated_tokens_bytes_div_4": 446.0,
+        "crg_context_bytes": 888,
+        "crg_estimated_tokens_bytes_div_4": 222.0,
+        "grep_seconds": 0.061
+      },
+      {
+        "symbol": "CalculateTotal",
+        "category": "direct",
+        "baseline": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/utils/InvoiceBuilder.cs",
+            "src/workers/OrderProcessor.cs",
+            "tests/PriceCalculatorTest.cs"
+          ],
+          "truth": [
+            "src/utils/InvoiceBuilder.cs",
+            "src/workers/OrderProcessor.cs",
+            "tests/PriceCalculatorTest.cs"
+          ]
+        },
+        "baseline_context_bytes": 2227,
+        "baseline_estimated_tokens_bytes_div_4": 556.8,
+        "crg_context_bytes": 5139,
+        "crg_estimated_tokens_bytes_div_4": 1284.8,
+        "grep_seconds": 0.069
+      }
+    ],
+    "avg_precision": 1.0,
+    "avg_recall": 0.9333,
+    "total_baseline_bytes": 13250,
+    "total_crg_bytes": 14688
+  },
+  "kotlin": {
+    "token_proxy_note": "estimated_tokens = UTF-8 bytes / 4.0 (real model tokens deferred to 14b)",
+    "symbols": [
+      {
+        "symbol": "saveAsync",
+        "category": "di",
+        "baseline": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/OrderController.kt",
+            "src/impl/MemoryStorage.kt",
+            "src/impl/SqlStorage.kt",
+            "src/workers/OrderProcessor.kt",
+            "tests/OrderProcessorTest.kt"
+          ],
+          "truth": [
+            "src/api/OrderController.kt",
+            "src/impl/MemoryStorage.kt",
+            "src/impl/SqlStorage.kt",
+            "src/workers/OrderProcessor.kt",
+            "tests/OrderProcessorTest.kt"
+          ]
+        },
+        "baseline_context_bytes": 3034,
+        "baseline_estimated_tokens_bytes_div_4": 758.5,
+        "crg_context_bytes": 3855,
+        "crg_estimated_tokens_bytes_div_4": 963.8,
+        "grep_seconds": 0.056
+      },
+      {
+        "symbol": "processOrderAsync",
+        "category": "async",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/OrderController.kt",
+            "tests/OrderProcessorTest.kt"
+          ],
+          "truth": [
+            "src/api/OrderController.kt",
+            "tests/OrderProcessorTest.kt"
+          ]
+        },
+        "baseline_context_bytes": 1949,
+        "baseline_estimated_tokens_bytes_div_4": 487.2,
+        "crg_context_bytes": 3476,
+        "crg_estimated_tokens_bytes_div_4": 869.0,
+        "grep_seconds": 0.059
+      },
+      {
+        "symbol": "handleOrderCreated",
+        "category": "event_handler",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/di/ServiceRegistry.kt",
+            "tests/EventBusTest.kt"
+          ],
+          "truth": [
+            "src/di/ServiceRegistry.kt",
+            "tests/EventBusTest.kt"
+          ]
+        },
+        "baseline_context_bytes": 1944,
+        "baseline_estimated_tokens_bytes_div_4": 486.0,
+        "crg_context_bytes": 3453,
+        "crg_estimated_tokens_bytes_div_4": 863.2,
+        "grep_seconds": 0.065
+      },
+      {
+        "symbol": "executeAudit",
+        "category": "dynamic_ref",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.6667,
+          "predicted": [
+            "src/api/OrderController.kt",
+            "tests/PluginLoaderTest.kt"
+          ],
+          "truth": [
+            "src/api/OrderController.kt",
+            "src/plugins/PluginLoader.kt",
+            "tests/PluginLoaderTest.kt"
+          ]
+        },
+        "baseline_context_bytes": 1336,
+        "baseline_estimated_tokens_bytes_div_4": 334.0,
+        "crg_context_bytes": 842,
+        "crg_estimated_tokens_bytes_div_4": 210.5,
+        "grep_seconds": 0.058
+      },
+      {
+        "symbol": "calculateTotal",
+        "category": "direct",
+        "baseline": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/utils/InvoiceBuilder.kt",
+            "src/workers/OrderProcessor.kt",
+            "tests/PriceCalculatorTest.kt"
+          ],
+          "truth": [
+            "src/utils/InvoiceBuilder.kt",
+            "src/workers/OrderProcessor.kt",
+            "tests/PriceCalculatorTest.kt"
+          ]
+        },
+        "baseline_context_bytes": 1767,
+        "baseline_estimated_tokens_bytes_div_4": 441.8,
+        "crg_context_bytes": 4772,
+        "crg_estimated_tokens_bytes_div_4": 1193.0,
+        "grep_seconds": 0.054
+      }
+    ],
+    "avg_precision": 1.0,
+    "avg_recall": 0.9333,
+    "total_baseline_bytes": 10030,
+    "total_crg_bytes": 16398
+  },
+  "typescript": {
+    "token_proxy_note": "estimated_tokens = UTF-8 bytes / 4.0 (real model tokens deferred to 14b)",
+    "symbols": [
+      {
+        "symbol": "saveAsync",
+        "category": "di",
+        "baseline": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/orderController.ts",
+            "src/impl/memoryStorage.ts",
+            "src/impl/sqlStorage.ts",
+            "src/workers/orderProcessor.ts",
+            "tests/orderProcessor.test.ts"
+          ],
+          "truth": [
+            "src/api/orderController.ts",
+            "src/impl/memoryStorage.ts",
+            "src/impl/sqlStorage.ts",
+            "src/workers/orderProcessor.ts",
+            "tests/orderProcessor.test.ts"
+          ]
+        },
+        "baseline_context_bytes": 3432,
+        "baseline_estimated_tokens_bytes_div_4": 858.0,
+        "crg_context_bytes": 2729,
+        "crg_estimated_tokens_bytes_div_4": 682.2,
+        "grep_seconds": 0.066
+      },
+      {
+        "symbol": "processOrder",
+        "category": "async",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/orderController.ts",
+            "tests/orderProcessor.test.ts"
+          ],
+          "truth": [
+            "src/api/orderController.ts",
+            "tests/orderProcessor.test.ts"
+          ]
+        },
+        "baseline_context_bytes": 2227,
+        "baseline_estimated_tokens_bytes_div_4": 556.8,
+        "crg_context_bytes": 3510,
+        "crg_estimated_tokens_bytes_div_4": 877.5,
+        "grep_seconds": 0.064
+      },
+      {
+        "symbol": "handleOrderCreated",
+        "category": "event_handler",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/di/serviceRegistry.ts",
+            "tests/eventBus.test.ts"
+          ],
+          "truth": [
+            "src/di/serviceRegistry.ts",
+            "tests/eventBus.test.ts"
+          ]
+        },
+        "baseline_context_bytes": 1949,
+        "baseline_estimated_tokens_bytes_div_4": 487.2,
+        "crg_context_bytes": 3548,
+        "crg_estimated_tokens_bytes_div_4": 887.0,
+        "grep_seconds": 0.066
+      },
+      {
+        "symbol": "executeAudit",
+        "category": "dynamic_ref",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.6667,
+          "predicted": [
+            "src/api/orderController.ts",
+            "tests/pluginLoader.test.ts"
+          ],
+          "truth": [
+            "src/api/orderController.ts",
+            "src/plugins/pluginLoader.ts",
+            "tests/pluginLoader.test.ts"
+          ]
+        },
+        "baseline_context_bytes": 1415,
+        "baseline_estimated_tokens_bytes_div_4": 353.8,
+        "crg_context_bytes": 837,
+        "crg_estimated_tokens_bytes_div_4": 209.2,
+        "grep_seconds": 0.061
+      },
+      {
+        "symbol": "calculateTotal",
+        "category": "direct",
+        "baseline": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/utils/invoiceBuilder.ts",
+            "src/workers/orderProcessor.ts",
+            "tests/priceCalculator.test.ts"
+          ],
+          "truth": [
+            "src/utils/invoiceBuilder.ts",
+            "src/workers/orderProcessor.ts",
+            "tests/priceCalculator.test.ts"
+          ]
+        },
+        "baseline_context_bytes": 2032,
+        "baseline_estimated_tokens_bytes_div_4": 508.0,
+        "crg_context_bytes": 4861,
+        "crg_estimated_tokens_bytes_div_4": 1215.2,
+        "grep_seconds": 0.07
+      }
+    ],
+    "avg_precision": 1.0,
+    "avg_recall": 0.9333,
+    "total_baseline_bytes": 11055,
+    "total_crg_bytes": 15485
+  },
+  "python": {
+    "token_proxy_note": "estimated_tokens = UTF-8 bytes / 4.0 (real model tokens deferred to 14b)",
+    "symbols": [
+      {
+        "symbol": "save_async",
+        "category": "di",
+        "baseline": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/order_controller.py",
+            "src/impl/memory_storage.py",
+            "src/impl/sql_storage.py",
+            "src/workers/order_processor.py",
+            "tests/test_order_processor.py"
+          ],
+          "truth": [
+            "src/api/order_controller.py",
+            "src/impl/memory_storage.py",
+            "src/impl/sql_storage.py",
+            "src/workers/order_processor.py",
+            "tests/test_order_processor.py"
+          ]
+        },
+        "baseline_context_bytes": 3559,
+        "baseline_estimated_tokens_bytes_div_4": 889.8,
+        "crg_context_bytes": 3876,
+        "crg_estimated_tokens_bytes_div_4": 969.0,
+        "grep_seconds": 0.06
+      },
+      {
+        "symbol": "process_order",
+        "category": "async",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/api/order_controller.py",
+            "tests/test_order_processor.py"
+          ],
+          "truth": [
+            "src/api/order_controller.py",
+            "tests/test_order_processor.py"
+          ]
+        },
+        "baseline_context_bytes": 2252,
+        "baseline_estimated_tokens_bytes_div_4": 563.0,
+        "crg_context_bytes": 2098,
+        "crg_estimated_tokens_bytes_div_4": 524.5,
+        "grep_seconds": 0.068
+      },
+      {
+        "symbol": "handle_order_created",
+        "category": "event_handler",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/di/service_registry.py",
+            "tests/test_event_bus.py"
+          ],
+          "truth": [
+            "src/di/service_registry.py",
+            "tests/test_event_bus.py"
+          ]
+        },
+        "baseline_context_bytes": 1910,
+        "baseline_estimated_tokens_bytes_div_4": 477.5,
+        "crg_context_bytes": 907,
+        "crg_estimated_tokens_bytes_div_4": 226.8,
+        "grep_seconds": 0.073
+      },
+      {
+        "symbol": "execute_audit",
+        "category": "dynamic_ref",
+        "baseline": {
+          "tp": 2,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.6667,
+          "predicted": [
+            "src/api/order_controller.py",
+            "tests/test_plugin_loader.py"
+          ],
+          "truth": [
+            "src/api/order_controller.py",
+            "src/plugins/plugin_loader.py",
+            "tests/test_plugin_loader.py"
+          ]
+        },
+        "baseline_context_bytes": 1368,
+        "baseline_estimated_tokens_bytes_div_4": 342.0,
+        "crg_context_bytes": 845,
+        "crg_estimated_tokens_bytes_div_4": 211.2,
+        "grep_seconds": 0.062
+      },
+      {
+        "symbol": "calculate_total",
+        "category": "direct",
+        "baseline": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "predicted": [
+            "src/utils/invoice_builder.py",
+            "src/workers/order_processor.py",
+            "tests/test_price_calculator.py"
+          ],
+          "truth": [
+            "src/utils/invoice_builder.py",
+            "src/workers/order_processor.py",
+            "tests/test_price_calculator.py"
+          ]
+        },
+        "baseline_context_bytes": 2014,
+        "baseline_estimated_tokens_bytes_div_4": 503.5,
+        "crg_context_bytes": 4808,
+        "crg_estimated_tokens_bytes_div_4": 1202.0,
+        "grep_seconds": 0.065
+      }
+    ],
+    "avg_precision": 1.0,
+    "avg_recall": 0.9333,
+    "total_baseline_bytes": 11103,
+    "total_crg_bytes": 12534
+  }
+}

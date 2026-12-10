@@ -93,23 +93,23 @@ marked REAL. Commits: see `docs/DEV-REPORT-1.md`.
 
 | ID | Requirement | Status | Evidence (test names, commit) | Auditor verdict |
 | --- | --- | --- | --- | --- |
-| CI-01 | Code intelligence: repository-wide symbol index (functions, classes, methods) | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-02 | Code intelligence: incremental index update on git diff / changed files | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-03 | Code intelligence: cross-file reference / call-graph lookup | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-04 | Code intelligence: import / dependency graph across modules | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-05 | Code intelligence: definition-to-callers impact analysis before edits | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-06 | Code intelligence: test-to-source mapping for targeted test selection | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-07 | Code intelligence: dead-code and unused-export detection | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-08 | Code intelligence: duplicate-logic / clone detection in changed diffs | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-09 | Code intelligence: AST-based structural search (language-aware) | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-10 | Code intelligence: public API / signature change detection for audit-pack | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-11 | Code intelligence: complexity / nesting hotspot metrics per changed file | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-12 | Code intelligence: context-packed slice extraction for developer briefs | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-13 | Code intelligence: automatic requirement-to-symbol traceability tags | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-14 | Code intelligence: multi-language parser pluggability (Python, JS/TS, C#, Go) | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-15 | Code intelligence: deterministic offline cache under `<data_dir>` | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-16 | Code intelligence: bounded query latency (< 500 ms on medium repos) | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-17 | Code intelligence: safe read-only execution (never executes target repo code) | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-18 | Code intelligence: CLI subcommand `agyctl intel` with JSON output | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-19 | Code intelligence: integration into `brief` and `audit-pack` | OPEN | iteration 13-14 | PENDING AUDIT |
-| CI-20 | Code intelligence: SIMULATED + REAL benchmark suite against sample repos | OPEN | iteration 13-14 | PENDING AUDIT |
+| CI-01 | Code intelligence: repository-wide symbol index (functions, classes, methods) | OPEN (CRG trial measured; optional component only) | REAL: docs/evidence/crg-trial/build_update.json, RESULTS.md | PENDING AUDIT |
+| CI-02 | Code intelligence: incremental index update on git diff / changed files | OPEN (CRG trial measured; optional component only) | REAL: docs/evidence/crg-trial/build_update.json, change_scenarios.json | PENDING AUDIT |
+| CI-03 | Code intelligence: cross-file reference / call-graph lookup | OPEN (CRG trial measured: direct/async found, DI/dynamic missed) | REAL: docs/evidence/crg-trial/coverage.json | PENDING AUDIT |
+| CI-04 | Code intelligence: import / dependency graph across modules | OPEN (CRG trial measured) | REAL: docs/evidence/crg-trial/coverage.json, output_limits.json | PENDING AUDIT |
+| CI-05 | Code intelligence: definition-to-callers impact analysis before edits | OPEN (CRG trial measured; agyctl graph context fallback implemented) | REAL: docs/evidence/crg-trial/coverage.json; SIMULATED: test_graph.* | PENDING AUDIT |
+| CI-06 | Code intelligence: test-to-source mapping for targeted test selection | OPEN (CRG trial measured via callers_of/impact) | REAL: docs/evidence/crg-trial/coverage.json | PENDING AUDIT |
+| CI-07 | Code intelligence: dead-code and unused-export detection | OPEN (not integrated; CRG CLI present) | docs/evidence/crg-trial/RESULTS.md | PENDING AUDIT |
+| CI-08 | Code intelligence: duplicate-logic / clone detection in changed diffs | OPEN | iteration 14a (not in CRG trial) | PENDING AUDIT |
+| CI-09 | Code intelligence: AST-based structural search (language-aware) | OPEN (CRG tree-sitter search latency measured) | REAL: docs/evidence/crg-trial/query_latency.json | PENDING AUDIT |
+| CI-10 | Code intelligence: public API / signature change detection for audit-pack | OPEN | iteration 14a | PENDING AUDIT |
+| CI-11 | Code intelligence: complexity / nesting hotspot metrics per changed file | OPEN | iteration 14a | PENDING AUDIT |
+| CI-12 | Code intelligence: context-packed slice extraction for developer briefs | IMPLEMENTED (optional agyctl graph context + targeted-search fallback, capped) | SIMULATED: test_graph.*; REAL: docs/evidence/crg-trial/baseline_comparison.json | PENDING AUDIT |
+| CI-13 | Code intelligence: automatic requirement-to-symbol traceability tags | OPEN | iteration 14a | PENDING AUDIT |
+| CI-14 | Code intelligence: multi-language parser pluggability (Python, JS/TS, C#, Go) | OPEN (CRG trial measured C#, Kotlin, TS, Python) | REAL: docs/evidence/crg-trial/coverage.json | PENDING AUDIT |
+| CI-15 | Code intelligence: deterministic offline cache under `<data_dir>` | OPEN (CRG stores `<repo>/.code-review-graph/graph.db`, not `<data_dir>`) | docs/SECURITY.md; REAL: docs/evidence/crg-trial/build_update.json | PENDING AUDIT |
+| CI-16 | Code intelligence: bounded query latency (< 500 ms on medium repos) | OPEN (measured 1273-1594 ms CLI on Flask/Python fixture, exceeds 500 ms) | REAL: docs/evidence/crg-trial/query_latency.json | PENDING AUDIT |
+| CI-17 | Code intelligence: safe read-only execution (never executes target repo code) | IMPLEMENTED (CRG_READ_ONLY=1 fails writes, DB SHA-256 unchanged; git safe flags in fallback) | REAL: docs/evidence/crg-trial/read_only_and_tools.json; SIMULATED: test_graph.* | PENDING AUDIT |
+| CI-18 | Code intelligence: CLI subcommand `agyctl intel` with JSON output | OPEN (`agyctl graph status\|refresh\|context` implemented instead as optional component) | SIMULATED: test_graph.* | PENDING AUDIT |
+| CI-19 | Code intelligence: integration into `brief` and `audit-pack` | OPEN (deferred pending 14b adoption decision) | docs/DECISIONS.md | PENDING AUDIT |
+| CI-20 | Code intelligence: SIMULATED + REAL benchmark suite against sample repos | IMPLEMENTED (4-lang fixtures + Flask REAL benchmark + SIMULATED fallback tests) | tests/crg_trial/; test_graph.*; REAL: docs/evidence/crg-trial/RESULTS.md | PENDING AUDIT |

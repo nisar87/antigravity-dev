@@ -1,0 +1,55 @@
+{
+  "language": "typescript",
+  "symbols": [
+    {
+      "symbol": "saveAsync",
+      "category": "di",
+      "definition_file": "src/contracts/storage.ts",
+      "true_caller_files": [
+        "src/api/orderController.ts",
+        "src/impl/memoryStorage.ts",
+        "src/impl/sqlStorage.ts",
+        "src/workers/orderProcessor.ts",
+        "tests/orderProcessor.test.ts"
+      ]
+    },
+    {
+      "symbol": "processOrder",
+      "category": "async",
+      "definition_file": "src/workers/orderProcessor.ts",
+      "true_caller_files": [
+        "src/api/orderController.ts",
+        "tests/orderProcessor.test.ts"
+      ]
+    },
+    {
+      "symbol": "handleOrderCreated",
+      "category": "event_handler",
+      "definition_file": "src/events/orderAuditHandler.ts",
+      "true_caller_files": [
+        "src/di/serviceRegistry.ts",
+        "tests/eventBus.test.ts"
+      ]
+    },
+    {
+      "symbol": "executeAudit",
+      "category": "dynamic_ref",
+      "definition_file": "src/plugins/auditPlugin.ts",
+      "true_caller_files": [
+        "src/api/orderController.ts",
+        "src/plugins/pluginLoader.ts",
+        "tests/pluginLoader.test.ts"
+      ]
+    },
+    {
+      "symbol": "calculateTotal",
+      "category": "direct",
+      "definition_file": "src/utils/priceCalculator.ts",
+      "true_caller_files": [
+        "src/utils/invoiceBuilder.ts",
+        "src/workers/orderProcessor.ts",
+        "tests/priceCalculator.test.ts"
+      ]
+    }
+  ]
+}

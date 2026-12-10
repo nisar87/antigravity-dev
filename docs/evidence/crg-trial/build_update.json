@@ -1,0 +1,55 @@
+{
+  "cold_builds": {
+    "csharp": {
+      "exit_code": 0,
+      "build_seconds": 8.509,
+      "db_size_bytes": 532480,
+      "files": 19,
+      "nodes": 62,
+      "edges": 121
+    },
+    "kotlin": {
+      "exit_code": 0,
+      "build_seconds": 4.842,
+      "db_size_bytes": 512000,
+      "files": 20,
+      "nodes": 61,
+      "edges": 150
+    },
+    "typescript": {
+      "exit_code": 0,
+      "build_seconds": 5.199,
+      "db_size_bytes": 528384,
+      "files": 20,
+      "nodes": 58,
+      "edges": 126
+    },
+    "python": {
+      "exit_code": 0,
+      "build_seconds": 5.496,
+      "db_size_bytes": 573440,
+      "files": 19,
+      "nodes": 62,
+      "edges": 151
+    },
+    "flask": {
+      "exit_code": 0,
+      "build_seconds": 49.042,
+      "db_size_bytes": 17399808,
+      "files": 115,
+      "nodes": 1893,
+      "edges": 8633
+    }
+  },
+  "flask_incremental_update": {
+    "edit_1_file": {
+      "exit_code": 0,
+      "update_seconds": 20.801
+    },
+    "edit_20_files": {
+      "exit_code": 0,
+      "edited_count": 20,
+      "update_seconds": 49.543
+    }
+  }
+}

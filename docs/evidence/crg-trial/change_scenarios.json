@@ -1,0 +1,90 @@
+{
+  "csharp": {
+    "rename_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "delete_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "new_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "committed_edit": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "uncommitted_edit": {
+      "exit_code": 0,
+      "reflected": true
+    }
+  },
+  "kotlin": {
+    "rename_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "delete_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "new_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "committed_edit": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "uncommitted_edit": {
+      "exit_code": 0,
+      "reflected": true
+    }
+  },
+  "typescript": {
+    "rename_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "delete_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "new_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "committed_edit": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "uncommitted_edit": {
+      "exit_code": 0,
+      "reflected": true
+    }
+  },
+  "python": {
+    "rename_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "delete_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "new_file": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "committed_edit": {
+      "exit_code": 0,
+      "reflected": true
+    },
+    "uncommitted_edit": {
+      "exit_code": 0,
+      "reflected": true
+    }
+  }
+}

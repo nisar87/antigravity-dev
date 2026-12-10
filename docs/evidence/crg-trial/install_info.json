@@ -1,0 +1,9 @@
+{
+  "version": "code-review-graph 2.4.0",
+  "license": "MIT",
+  "license_file_exists": true,
+  "license_file_rel": "uv-tools/code-review-graph/Lib/site-packages/code_review_graph-2.4.0.dist-info/licenses/LICENSE",
+  "uv_tools_bytes": 265940340,
+  "bin_bytes": 94208,
+  "total_install_bytes": 266034548
+}

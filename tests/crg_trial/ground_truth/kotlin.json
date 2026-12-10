@@ -1,0 +1,55 @@
+{
+  "language": "kotlin",
+  "symbols": [
+    {
+      "symbol": "saveAsync",
+      "category": "di",
+      "definition_file": "src/contracts/Storage.kt",
+      "true_caller_files": [
+        "src/api/OrderController.kt",
+        "src/impl/MemoryStorage.kt",
+        "src/impl/SqlStorage.kt",
+        "src/workers/OrderProcessor.kt",
+        "tests/OrderProcessorTest.kt"
+      ]
+    },
+    {
+      "symbol": "processOrderAsync",
+      "category": "async",
+      "definition_file": "src/workers/OrderProcessor.kt",
+      "true_caller_files": [
+        "src/api/OrderController.kt",
+        "tests/OrderProcessorTest.kt"
+      ]
+    },
+    {
+      "symbol": "handleOrderCreated",
+      "category": "event_handler",
+      "definition_file": "src/events/OrderAuditHandler.kt",
+      "true_caller_files": [
+        "src/di/ServiceRegistry.kt",
+        "tests/EventBusTest.kt"
+      ]
+    },
+    {
+      "symbol": "executeAudit",
+      "category": "dynamic_ref",
+      "definition_file": "src/plugins/AuditPlugin.kt",
+      "true_caller_files": [
+        "src/api/OrderController.kt",
+        "src/plugins/PluginLoader.kt",
+        "tests/PluginLoaderTest.kt"
+      ]
+    },
+    {
+      "symbol": "calculateTotal",
+      "category": "direct",
+      "definition_file": "src/utils/PriceCalculator.kt",
+      "true_caller_files": [
+        "src/utils/InvoiceBuilder.kt",
+        "src/workers/OrderProcessor.kt",
+        "tests/PriceCalculatorTest.kt"
+      ]
+    }
+  ]
+}

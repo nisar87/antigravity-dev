@@ -33,6 +33,7 @@ and keep its own configuration intact. Mode reported by `agyctl security-check`:
 | Tests execute developer code | `agyctl test` runs the project's test command in Claude's environment | read the diff first; run under isolation for untrusted work |
 | `allowed-tools` breadth | `Bash(python *agyctl.py*)` also matches `python -c "..." agyctl.py`; `Bash(git diff*)` matches `git diff --output=<file>` | skill rules forbid both; a tighter pattern would be `Bash(python "${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py" *)` (open issue) |
 | Low integrity level | rejected: agy then cannot write its own state under `~/.gemini` and hangs (handoff) | - |
+| Code review graph DB (CRG default `.code-review-graph/graph.db`) | storing the DB inside or outside the repo is **NOT isolation** because `agy` runs under the same Windows account and can read/modify either location | supervisor rebuilds/refreshes the graph itself (`agyctl graph refresh`) before audits and treats graph output as a **hint only** |
 
 ## Isolation options (investigated, no system changes made)
 

@@ -1,0 +1,32 @@
+{
+  "initial_clean": {
+    "state": "FRESH",
+    "built_at_commit": "2b491f954bf84a285b85ce82d24f8466a5614b6f",
+    "git_head": "2b491f954bf84a285b85ce82d24f8466a5614b6f",
+    "dirty": false
+  },
+  "after_new_commit": {
+    "state": "STALE",
+    "built_at_commit": "2b491f954bf84a285b85ce82d24f8466a5614b6f",
+    "git_head": "3a432ea73c3c709f909b36a2bf1ebfca422d9111",
+    "dirty": false
+  },
+  "after_checkout_other_commit": {
+    "state": "STALE",
+    "built_at_commit": "3a432ea73c3c709f909b36a2bf1ebfca422d9111",
+    "git_head": "2b491f954bf84a285b85ce82d24f8466a5614b6f",
+    "dirty": false
+  },
+  "after_uncommitted_edit": {
+    "state": "STALE",
+    "built_at_commit": "3a432ea73c3c709f909b36a2bf1ebfca422d9111",
+    "git_head": "3a432ea73c3c709f909b36a2bf1ebfca422d9111",
+    "dirty": true
+  },
+  "after_update_clean_tree": {
+    "state": "FRESH",
+    "built_at_commit": "3a432ea73c3c709f909b36a2bf1ebfca422d9111",
+    "git_head": "3a432ea73c3c709f909b36a2bf1ebfca422d9111",
+    "dirty": false
+  }
+}
