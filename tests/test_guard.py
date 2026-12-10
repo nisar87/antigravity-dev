@@ -58,6 +58,7 @@ def kill_pid_tree(pid):
 
 
 class TestAgyGuard(unittest.TestCase):
+    """SIMULATED: agy-guard.exe driving tests/fake_agy.py (no real agy)."""
     @classmethod
     def setUpClass(cls):
         if not os.path.isfile(GUARD_EXE):

@@ -1,0 +1,17 @@
+{
+  "description": "antigravity-dev: print a compact resume summary at session start, only inside a workflow project.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/bin/agyctl.py\" hook-session-start 2>nul || exit /b 0",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

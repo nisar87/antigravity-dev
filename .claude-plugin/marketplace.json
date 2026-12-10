@@ -1,0 +1,14 @@
+{
+  "name": "antigravity-dev",
+  "description": "Supervised development workflow: Claude plans and audits, Google Antigravity (agy) implements.",
+  "owner": { "name": "antigravity-dev maintainers" },
+  "allowCrossMarketplaceDependenciesOn": ["agent-delegation-mcp"],
+  "plugins": [
+    {
+      "name": "antigravity-dev",
+      "source": "./plugins/antigravity-dev",
+      "description": "Claude as supervisor/auditor, Antigravity (agy) as developer, with a Job-Object process guard, quota gate and loop prevention for Windows.",
+      "version": "0.1.0"
+    }
+  ]
+}

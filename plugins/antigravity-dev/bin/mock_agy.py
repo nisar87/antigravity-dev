@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Deterministic mock of the Antigravity CLI (agy) for SIMULATED tests. Stdlib only.
+
+Run it through the guard:
+  AGY_GUARD_REAL_AGY=<python.exe>  AGY_GUARD_TARGET_PREFIX="<path>\\mock_agy.py"
+or directly: python mock_agy.py <agy args>.
+
+Scenario: <cwd>/.mock-agy/scenario.json (or env MOCK_AGY_SCENARIO), for example
+  {"models": "normal" | "renamed" | [ids...],
+   "runs": [ [action, ...], [action, ...] ]}      # one list per --print invocation
+The invocation counter lives in <cwd>/.mock-agy/state.json; every call is logged to
+<cwd>/.mock-agy/log.jsonl. Invocations past the end of "runs" reuse the last entry.
+
+Actions (executed in order):
+  {"write": "rel/path", "content": "..."}     {"append": "rel/path", "content": "..."}
+  {"delete": "rel/path"}                      {"report": "markdown text"}
+  {"malformed_report": true}                  {"git_commit": "message"}
+  {"stdout": "text"}  {"stderr": "text"}      {"sleep": seconds}   (spawns a sleeping grandchild)
+  {"quota_429": true}                         {"invalid_model": true}
+  {"crash": true}  (hard exit 3, no cleanup)  {"exit": code}
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+VERSION = "1.5.27 (mock)"
+NORMAL_MODELS = [
+    ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+    ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+    ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+    ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+]
+RENAMED_MODELS = [
+    ("gemini-5-helium-high", "Gemini 5 Helium (High)"),
+    ("gemini-5-helium-xhigh", "Gemini 5 Helium (XHigh)"),
+    ("gemini-5-helium-medium", "Gemini 5 Helium (Medium)"),
+    ("gemini-5-helium-low", "Gemini 5 Helium (Low)"),
+]
+QUOTA_TEXT = ("error: Individual quota reached. Please upgrade your subscription to increase your limits. "
+              "Resets in 166h50m12s.")
+QUOTA_JSON = ('AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade '
+              'your subscription to increase your limits. Resets in 166h50m12s.","status":"RESOURCE_EXHAUSTED",'
+              '"error_code":429,"code_kind":"http","retryable":true,"error_id":"00000000-mock-0000-0000-000000000000-1"}')
+
+
+def load_scenario(cwd):
+    path = os.environ.get("MOCK_AGY_SCENARIO") or os.path.join(cwd, ".mock-agy", "scenario.json")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def model_list(scn):
+    m = scn.get("models", "normal")
+    if m == "renamed":
+        return RENAMED_MODELS
+    if isinstance(m, list):
+        return [(x, x) for x in m]
+    return NORMAL_MODELS
+
+
+def opt(args, name):
+    if name in args:
+        i = args.index(name)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+def log(cwd, entry):
+    d = os.path.join(cwd, ".mock-agy")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "log.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+
+def next_invocation(cwd):
+    d = os.path.join(cwd, ".mock-agy")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "state.json")
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            n = json.load(fh).get("invocations", 0)
+    except (OSError, ValueError):
+        n = 0
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump({"invocations": n + 1}, fh)
+    return n
+
+
+def report_path(cwd, prompt):
+    m = re.search(r"([\w./\\-]*iteration\d+-report\.md)", prompt or "")
+    rel = m.group(1) if m else ".agent-runs/report.md"
+    p = rel if os.path.isabs(rel) else os.path.join(cwd, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    return p
+
+
+def safe_rel(cwd, rel):
+    full = os.path.abspath(os.path.join(cwd, rel))
+    if not full.lower().startswith(os.path.abspath(cwd).lower()):
+        raise SystemExit("mock_agy: refusing path outside cwd: " + rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    return full
+
+
+def invalid_model(model, models):
+    sys.stderr.write('error: invalid model selection (--model "{0}" --effort ""): model {0} is not recognized as a '
+                     'known model or custom model in settings\n'.format(model))
+    sys.stderr.write("Available models:\n")
+    for mid, name in models:
+        sys.stderr.write("  {}\t{}\n".format(mid, name))
+    sys.stderr.flush()
+    return 1
+
+
+def run_print(args, cwd, scn):
+    models = model_list(scn)
+    model = opt(args, "--model")
+    prompt = opt(args, "--print") or opt(args, "-p") or ""
+    n = next_invocation(cwd)
+    runs = scn.get("runs") or [[{"stdout": "mock: no scenario"}]]
+    actions = runs[min(n, len(runs) - 1)]
+    log(cwd, {"invocation": n, "model": model, "pid": os.getpid(), "prompt_preview": prompt[:200],
+              "guard_active": os.environ.get("AGY_GUARD_ACTIVE"), "env_keys": sorted(os.environ.keys())})
+    if model and model not in [m[0] for m in models]:
+        return invalid_model(model, models)
+    rc = 0
+    for a in actions:
+        if "write" in a:
+            with open(safe_rel(cwd, a["write"]), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(a.get("content", ""))
+        elif "append" in a:
+            with open(safe_rel(cwd, a["append"]), "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(a.get("content", ""))
+        elif "delete" in a:
+            try:
+                os.unlink(safe_rel(cwd, a["delete"]))
+            except OSError:
+                pass
+        elif "report" in a:
+            with open(report_path(cwd, prompt), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(a["report"])
+        elif "malformed_report" in a:
+            with open(report_path(cwd, prompt), "wb") as fh:
+                fh.write(b"\xff\xfe\x00garbage {{{ not markdown \x00\x01")
+        elif "git_commit" in a:
+            subprocess.run(["git", "add", "-A"], cwd=cwd, capture_output=True, check=False)
+            subprocess.run(["git", "commit", "-q", "-m", a["git_commit"]], cwd=cwd, capture_output=True, check=False)
+        elif "stdout" in a:
+            print(a["stdout"], flush=True)
+        elif "stderr" in a:
+            sys.stderr.write(a["stderr"] + "\n")
+            sys.stderr.flush()
+        elif "sleep" in a:
+            secs = float(a["sleep"])
+            gc = subprocess.Popen([sys.executable, os.path.abspath(__file__), "__grandchild_sleep", str(secs)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print(json.dumps({"child_pid": os.getpid(), "grandchild_pid": gc.pid}), flush=True)
+            log(cwd, {"invocation": n, "child_pid": os.getpid(), "grandchild_pid": gc.pid})
+            time.sleep(secs)
+        elif "quota_429" in a:
+            sys.stderr.write(QUOTA_TEXT + "\n" + QUOTA_JSON + "\n")
+            sys.stderr.flush()
+            rc = 3
+        elif "invalid_model" in a:
+            return invalid_model(model or "unknown", models)
+        elif "crash" in a:
+            sys.stdout.flush()
+            os._exit(3)
+        elif "exit" in a:
+            return int(a["exit"])
+    return rc
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["__grandchild_sleep"]:
+        time.sleep(float(args[1]))
+        return 0
+    cwd = os.getcwd()
+    scn = load_scenario(cwd)
+    if "--version" in args:
+        print(VERSION)
+        return 0
+    if args[:1] == ["models"]:
+        print("Fetching available models...")
+        for mid, name in model_list(scn):
+            print("{}\t{}".format(mid, name))
+        return 0
+    if "--print" in args or "-p" in args:
+        return run_print(args, cwd, scn)
+    print("mock agy: unsupported invocation " + json.dumps(args), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

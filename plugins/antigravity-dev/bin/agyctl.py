@@ -4,6 +4,7 @@
 import argparse
 import datetime
 import glob
+import io
 import json
 import os
 import subprocess
@@ -147,9 +148,10 @@ def allowed_kill_pids(procs, by_pid, children_by_ppid):
 
 
 def get_runs_dir():
-    override = os.environ.get("AGYCTL_RUNS_DIR")
-    if override and override.strip():
-        return override.strip()
+    for name in ("AGYCTL_RUNS_DIR", "AGENT_MCP_RUN_DIR"):
+        override = os.environ.get(name)
+        if override and override.strip():
+            return os.path.expanduser(override.strip())
     return os.path.join(os.path.expanduser("~"), ".agent-delegation-mcp", "runs")
 
 
@@ -483,45 +485,1650 @@ def cmd_reap(_args):
     return 0 if len(failed) == 0 else 4
 
 
-def cmd_not_implemented(_args):
-    print('{"error":"not implemented"}')
-    return 2
+# ---------------------------------------------------------------------------
+# Extensions (plugin milestone 1). Everything below is stdlib-only.
+# Exit codes: 0 ok, 1 error, 2 usage / invalid input, 3 preflight not clean,
+# 4 kill failed, 5 loop_detected / no_progress, 6 no usable model,
+# 7 refused (rule violation), 8 quota blocked, 9 security check failed.
+# ---------------------------------------------------------------------------
+
+import hashlib
+import re
+import shlex
+import shutil
+import tempfile
+
+PLUGIN_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+GUARD_SRC = os.path.join(PLUGIN_ROOT, "bin", "agy-guard.exe")
+WORKFLOW_SUBDIR = os.path.join(".agent-runs", "antigravity-dev")
+
+MANAGED_ENV_KEYS = (
+    "AGY_BIN",
+    "AGY_MCP_MODEL",
+    "AGENT_MCP_QUOTA_CHECK_TIMEOUT",
+    "MCP_TIMEOUT",
+    "AGY_MCP_FATAL_PATTERNS",
+)
+STATIC_ENV = {
+    "AGENT_MCP_QUOTA_CHECK_TIMEOUT": "20",
+    "MCP_TIMEOUT": "60000",
+    "AGY_MCP_FATAL_PATTERNS": "resource_exhausted,individual quota reached",
+}
+
+WINGET_PACKAGES = [
+    # (tool, winget id, expected publisher substring, how to detect)
+    ("python", "Python.Python.3.12", "Python Software Foundation", "python"),
+    ("uv", "astral-sh.uv", "Astral", "uv"),
+    ("git", "Git.Git", "The Git Development Community", "git"),
+    ("agy", "Google.AntigravityCLI", "Google", "agy"),
+]
+
+DANGEROUS_GIT_KEYS = ("fsmonitor", "hookspath", "pager", "external", "textconv", "alias", "include", "sshcommand", "askpass", "editor")
+GIT_SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=NUL", "-c", "core.pager=cat",
+            "-c", "diff.external=", "--no-pager"]
+
+LOOP_REOPEN_LIMIT = 3
+SUMMARY_MAX_LINES = 59
+
+QUOTA_PATTERNS = ("resource_exhausted", "code 429", "individual quota reached")
+RESET_RE = re.compile(r"Resets in\s+(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?", re.I)
+INVALID_MODEL_RE = re.compile(r'invalid model selection \(--model "([^"]*)"', re.I)
+
+
+# ---------------------------------------------------------------- helpers ---
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def iso(dt):
+    return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(value):
+    if not value:
+        return None
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def out(obj, rc=0):
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+    return rc
+
+
+def sha16(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def norm_project(path):
+    full = os.path.abspath(path)
+    return full.rstrip("\\/") if len(full) > 3 else full
+
+
+def workspace_key(path):
+    """Same key the guard uses for its mutex: sha16(lower(full path))."""
+    return sha16(norm_project(path).lower())
+
+
+def atomic_write_text(path, text):
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return default
+
+
+def data_dir(args):
+    for cand in (os.environ.get("AGYCTL_DATA_DIR"), getattr(args, "data_dir", None),
+                 os.environ.get("CLAUDE_PLUGIN_DATA")):
+        if cand and cand.strip():
+            return os.path.abspath(cand.strip())
+    return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "antigravity-dev")
+
+
+def settings_path(args):
+    for cand in (os.environ.get("AGYCTL_SETTINGS"), getattr(args, "settings", None)):
+        if cand and cand.strip():
+            return os.path.abspath(cand.strip())
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    if cfg and cfg.strip():
+        return os.path.join(cfg.strip(), "settings.json")
+    return os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".claude", "settings.json")
+
+
+def guard_dst(args):
+    return os.path.join(data_dir(args), "bin", "agy-guard.exe")
+
+
+def tool_cmd(env_name, default_name):
+    """Command list for an external tool; env override (tests) may be a .py script."""
+    override = os.environ.get(env_name)
+    if override and override.strip():
+        o = override.strip()
+        return [sys.executable, o] if o.lower().endswith(".py") else [o]
+    found = shutil.which(default_name)
+    if found:
+        return [found]
+    if default_name == "agy":
+        cand = os.path.join(os.environ.get("LOCALAPPDATA", ""), "agy", "bin", "agy.exe")
+        if os.path.isfile(cand):
+            return [cand]
+    return None
+
+
+def run_cmd(cmd, cwd=None, timeout=60, env=None):
+    try:
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, env=env, check=False,
+                           stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout or "", p.stderr or ""
+    except FileNotFoundError as exc:
+        return 127, "", str(exc)
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout after {}s".format(timeout)
+
+
+def redact_url(url):
+    return re.sub(r"//[^/@\s]+@", "//***@", url)
+
+
+# ------------------------------------------------------------------- paths ---
+
+def cmd_paths(args):
+    return out({
+        "plugin_root": PLUGIN_ROOT,
+        "data_dir": data_dir(args),
+        "settings": settings_path(args),
+        "guard_source": GUARD_SRC,
+        "guard_installed": guard_dst(args),
+        "quota_file": os.path.join(data_dir(args), "quota.json"),
+        "manifest": os.path.join(data_dir(args), "setup-manifest.json"),
+        "runs_dir": get_runs_dir(),
+    })
+
+
+# ------------------------------------------------------------------ models ---
+
+def model_pool(model_id):
+    m = (model_id or "").lower()
+    if m.startswith("claude-") or m.startswith("gpt-"):
+        return "claude-gpt"
+    if "argon" in m:
+        return "gemini-argon"
+    return "gemini"
+
+
+def list_agy_models():
+    cmd = tool_cmd("AGYCTL_AGY", "agy")
+    if not cmd:
+        return None, "agy not found"
+    rc, so, se = run_cmd(cmd + ["models"], timeout=60)
+    if rc != 0:
+        return None, (se or so).strip()[-500:] or "agy models rc={}".format(rc)
+    ids = []
+    for line in so.splitlines():
+        line = line.strip()
+        if not line or line.lower().startswith(("fetching", "available")):
+            continue
+        tok = re.split(r"[\t ]", line, 1)[0].strip().lstrip("-* ")
+        if re.match(r"^[a-z0-9][a-z0-9.\-_/]*$", tok, re.I) and "-" in tok:
+            ids.append(tok)
+    return ids, None
+
+
+def invalid_models_path(args):
+    return os.path.join(data_dir(args), "invalid-models.json")
+
+
+def quota_path(args):
+    return os.path.join(data_dir(args), "quota.json")
+
+
+def load_quota(args, auto_unblock=True):
+    q = read_json(quota_path(args), {"pools": {}, "history": []}) or {"pools": {}, "history": []}
+    q.setdefault("pools", {})
+    q.setdefault("history", [])
+    changed = False
+    if auto_unblock:
+        for pool, ent in list(q["pools"].items()):
+            reset = parse_iso(ent.get("reset_utc"))
+            if ent.get("blocked") and reset and reset <= now_utc():
+                q["history"].append({"utc": iso(now_utc()), "pool": pool, "event": "auto_unblocked",
+                                     "reset_utc": ent.get("reset_utc")})
+                del q["pools"][pool]
+                changed = True
+        if changed:
+            q["history"] = q["history"][-50:]
+            atomic_write_text(quota_path(args), json.dumps(q, indent=2))
+    return q
+
+
+def pool_blocked(q, pool):
+    ent = q["pools"].get(pool)
+    if ent and ent.get("blocked"):
+        return ent
+    return None
+
+
+def rank_models(ids, tier, allow_xhigh, excluded):
+    if tier == "simple":
+        order = ["-low", "-medium"]
+    else:
+        order = ["-high"] + (["-xhigh"] if allow_xhigh else [])
+    prefer = (os.environ.get("AGYCTL_PREFER_FAMILY") or "hydrogen").lower()
+    allowed_pools = [x.strip() for x in (os.environ.get("AGYCTL_ALLOW_POOLS") or "gemini,gemini-argon").split(",")]
+    cands = []
+    for mid in ids:
+        if mid in excluded or model_pool(mid) not in allowed_pools:
+            continue
+        low = mid.lower()
+        if low.endswith("-xhigh") and not allow_xhigh:
+            continue
+        for i, suf in enumerate(order):
+            if low.endswith(suf) and not (suf == "-high" and low.endswith("-xhigh")):
+                cands.append((i, 0 if prefer in low else 1, mid))
+                break
+    cands.sort()
+    return [c[2] for c in cands]
+
+
+def pick_model(args, tier="complex", allow_xhigh=False, ids=None):
+    err = None
+    if ids is None:
+        ids, err = list_agy_models()
+    if ids is None:
+        return None, {"error": err}
+    invalid = set(read_json(invalid_models_path(args), []) or [])
+    q = load_quota(args)
+    blocked = {m for m in ids if pool_blocked(q, model_pool(m))}
+    ranked = rank_models(ids, tier, allow_xhigh, invalid | blocked)
+    info = {"models": ids, "tier": tier, "excluded_invalid": sorted(invalid & set(ids)),
+            "excluded_quota_blocked": sorted(blocked), "candidates": ranked}
+    return (ranked[0] if ranked else None), info
+
+
+def cmd_models(args):
+    if not args.pick and not args.tier:
+        ids, err = list_agy_models()
+        if ids is None:
+            return out({"ok": False, "error": err}, 1)
+        return out({"ok": True, "models": ids, "pools": {m: model_pool(m) for m in ids}})
+    picked, info = pick_model(args, args.tier or "complex", args.allow_xhigh)
+    info["picked"] = picked
+    info["ok"] = picked is not None
+    return out(info, 0 if picked else 6)
+
+
+# ------------------------------------------------------------------- quota ---
+
+def parse_agy_stderr(text, base_time):
+    low = text.lower()
+    res = {"event": "none"}
+    if any(p in low for p in QUOTA_PATTERNS):
+        res["event"] = "quota_exhausted"
+        m = RESET_RE.search(text)
+        if m and any(m.groups()):
+            h, mi, s = (int(x) if x else 0 for x in m.groups())
+            res["reset_in_seconds"] = h * 3600 + mi * 60 + s
+            res["reset_utc"] = iso(base_time + datetime.timedelta(seconds=res["reset_in_seconds"]))
+        else:
+            res["reset_utc"] = iso(base_time + datetime.timedelta(hours=1))
+            res["reset_assumed"] = True
+        for line in text.splitlines():
+            if "quota" in line.lower() or "429" in line:
+                res["line"] = line.strip()[:300]
+                break
+        return res
+    m = INVALID_MODEL_RE.search(text)
+    if m:
+        res["event"] = "invalid_model"
+        res["model"] = m.group(1)
+        avail = []
+        idx = low.find("available models:")
+        if idx >= 0:
+            for line in text[idx:].splitlines()[1:]:
+                tok = line.strip().lstrip("-* ").split()
+                if tok and re.match(r"^[a-z0-9][a-z0-9.\-_/]*$", tok[0], re.I):
+                    avail.append(tok[0].rstrip(","))
+        res["available"] = avail
+    return res
+
+
+def cmd_quota_record(args):
+    model = args.model
+    if args.from_run:
+        path = resolve_record_path(args.from_run)
+        rec = read_json(path)
+        if not isinstance(rec, dict):
+            return out({"ok": False, "error": "run record not found", "path": path}, 1)
+        errp = rec.get("stderr_path")
+        model = model or rec.get("model")
+        ended = rec.get("ended_at") or rec.get("started_at")
+    else:
+        errp = args.stderr_file
+        ended = None
+    if not errp or not os.path.isfile(errp):
+        return out({"ok": False, "error": "stderr file not found", "path": errp}, 1)
+    with open(errp, "r", encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    base = datetime.datetime.fromtimestamp(ended if isinstance(ended, (int, float)) else os.path.getmtime(errp),
+                                           datetime.timezone.utc)
+    res = parse_agy_stderr(text, base)
+    if res["event"] == "invalid_model" and not model:
+        model = res.get("model")
+    if not model:
+        m = re.search(r'--model "?([^"\s]+)', text)
+        model = m.group(1) if m else (os.environ.get("AGY_MCP_MODEL") or "")
+    res["model"] = res.get("model") or model
+    res["pool"] = model_pool(model)
+    res["ok"] = True
+    if res["event"] == "quota_exhausted":
+        q = load_quota(args, auto_unblock=False)
+        q["pools"][res["pool"]] = {"blocked": True, "reset_utc": res["reset_utc"], "model": model,
+                                   "recorded_utc": iso(now_utc()), "line": res.get("line", ""),
+                                   "reset_assumed": bool(res.get("reset_assumed"))}
+        q["history"].append({"utc": iso(now_utc()), "pool": res["pool"], "event": "blocked",
+                             "reset_utc": res["reset_utc"]})
+        q["history"] = q["history"][-50:]
+        atomic_write_text(quota_path(args), json.dumps(q, indent=2))
+    elif res["event"] == "invalid_model":
+        inv = set(read_json(invalid_models_path(args), []) or [])
+        inv.add(res["model"])
+        atomic_write_text(invalid_models_path(args), json.dumps(sorted(inv), indent=2))
+        ids = res.get("available") or None
+        nxt, _info = pick_model(args, args.tier or "complex", False, ids=ids)
+        if nxt is None and ids:
+            nxt, _info = pick_model(args, args.tier or "complex", False)
+        res["next_model"] = nxt
+    return out(res)
+
+
+def resolve_gate_model(args):
+    if getattr(args, "model", None):
+        return args.model
+    if os.environ.get("AGY_MCP_MODEL"):
+        return os.environ["AGY_MCP_MODEL"]
+    try:
+        s = read_json(settings_path(args), {}) or {}
+        return (s.get("env") or {}).get("AGY_MCP_MODEL")
+    except Exception:
+        return None
+
+
+def cmd_quota_gate(args):
+    q = load_quota(args)
+    model = resolve_gate_model(args)
+    pools = [args.pool] if args.pool else ([model_pool(model)] if model else ["gemini"])
+    for pool in pools:
+        ent = pool_blocked(q, pool)
+        if ent:
+            reset = parse_iso(ent.get("reset_utc"))
+            return out({"blocked": True, "pool": pool, "model": model, "reset_utc": ent.get("reset_utc"),
+                        "resume_after_local": reset.astimezone().strftime("%Y-%m-%d %H:%M %Z") if reset else None,
+                        "rule": "do not dispatch; never use force=True; never change billing"}, 8)
+    return out({"blocked": False, "pools_checked": pools, "model": model})
+
+
+# ------------------------------------------------------------ setup/doctor ---
+
+def load_settings_for_edit(path):
+    if not os.path.isfile(path):
+        return {}, False, None
+    with open(path, "r", encoding="utf-8-sig") as fh:
+        raw = fh.read()
+    if not raw.strip():
+        return {}, True, None
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        return None, True, "invalid JSON in {}: {}".format(path, exc)
+    if not isinstance(data, dict):
+        return None, True, "settings root is not a JSON object"
+    if "env" in data and not isinstance(data["env"], dict):
+        return None, True, "settings 'env' is not a JSON object"
+    return data, True, None
+
+
+def manifest_path(args):
+    return os.path.join(data_dir(args), "setup-manifest.json")
+
+
+def desired_env(args, current_env):
+    env = dict(STATIC_ENV)
+    env["AGY_BIN"] = guard_dst(args)
+    model_note = None
+    picked, info = pick_model(args, "complex")
+    if picked:
+        env["AGY_MCP_MODEL"] = picked
+    elif current_env.get("AGY_MCP_MODEL"):
+        model_note = "agy models unavailable; keeping existing AGY_MCP_MODEL"
+    else:
+        model_note = "agy models unavailable; AGY_MCP_MODEL not set ({})".format(info.get("error"))
+    return env, model_note
+
+
+def cmd_setup(args):
+    sp = settings_path(args)
+    data, existed, err = load_settings_for_edit(sp)
+    if err:
+        return out({"ok": False, "error": err, "written": False}, 2)
+    cur_env = dict(data.get("env") or {})
+    want, model_note = desired_env(args, cur_env)
+    changes = {k: {"from": cur_env.get(k), "to": v} for k, v in want.items() if cur_env.get(k) != v}
+
+    gdst = guard_dst(args)
+    guard_change = not (os.path.isfile(gdst) and file_sha256(gdst) == file_sha256(GUARD_SRC))
+    result = {"ok": True, "dry_run": bool(args.dry_run), "settings": sp, "data_dir": data_dir(args),
+              "env_changes": changes, "guard_copy_needed": guard_change, "model_note": model_note,
+              "changed": bool(changes) or guard_change}
+    if args.dry_run or not result["changed"]:
+        return out(result)
+
+    if guard_change:
+        os.makedirs(os.path.dirname(gdst), exist_ok=True)
+        tmp = gdst + ".new"
+        shutil.copyfile(GUARD_SRC, tmp)
+        try:
+            os.replace(tmp, gdst)
+        except OSError as exc:
+            os.unlink(tmp)
+            return out({"ok": False, "error": "cannot replace guard (in use?): {}".format(exc)}, 1)
+    if changes:
+        mp = manifest_path(args)
+        man = read_json(mp, {}) or {}
+        ent = man.setdefault(os.path.normcase(sp), {"settings": sp, "file_created": not existed, "keys": {}})
+        for k, v in want.items():
+            if k not in ent["keys"]:
+                ent["keys"][k] = {"previous_present": k in cur_env, "previous": cur_env.get(k), "set": v}
+            else:
+                ent["keys"][k]["set"] = v
+        if existed:
+            bdir = os.path.join(data_dir(args), "backups")
+            os.makedirs(bdir, exist_ok=True)
+            bpath = os.path.join(bdir, "settings-{}.json".format(now_utc().strftime("%Y%m%dT%H%M%S%fZ")))
+            shutil.copyfile(sp, bpath)
+            result["backup"] = bpath
+        data.setdefault("env", {})
+        data["env"].update(want)
+        atomic_write_text(mp, json.dumps(man, indent=2))
+        atomic_write_text(sp, json.dumps(data, indent=2) + "\n")
+    result["restart_required"] = bool(changes)
+    return out(result)
+
+
+def cmd_uninstall(args):
+    sp = settings_path(args)
+    mp = manifest_path(args)
+    man = read_json(mp, {}) or {}
+    ent = man.get(os.path.normcase(sp))
+    res = {"ok": True, "dry_run": bool(args.dry_run), "settings": sp, "restored": {}, "left_unchanged": {}}
+    if ent:
+        data, existed, err = load_settings_for_edit(sp)
+        if err:
+            return out({"ok": False, "error": err, "written": False}, 2)
+        env = data.setdefault("env", {})
+        for k, info in ent["keys"].items():
+            if env.get(k) == info["set"]:
+                if info["previous_present"]:
+                    env[k] = info["previous"]
+                else:
+                    env.pop(k, None)
+                res["restored"][k] = info["previous"] if info["previous_present"] else "<removed>"
+            else:
+                res["left_unchanged"][k] = "value changed since setup; not touched"
+        if not env:
+            data.pop("env", None)
+        remove_file = ent.get("file_created") and not data
+        if not args.dry_run:
+            if existed:
+                bdir = os.path.join(data_dir(args), "backups")
+                os.makedirs(bdir, exist_ok=True)
+                bpath = os.path.join(bdir, "settings-pre-uninstall-{}.json".format(now_utc().strftime("%Y%m%dT%H%M%S%fZ")))
+                shutil.copyfile(sp, bpath)
+                res["backup"] = bpath
+            if remove_file:
+                os.unlink(sp)
+                res["settings_file_removed"] = True
+            elif existed:
+                atomic_write_text(sp, json.dumps(data, indent=2) + "\n")
+            del man[os.path.normcase(sp)]
+            atomic_write_text(mp, json.dumps(man, indent=2))
+    else:
+        res["note"] = "no setup manifest for this settings file; nothing to restore"
+    gdst = guard_dst(args)
+    if os.path.isfile(gdst) and not args.dry_run and not man:
+        try:
+            os.unlink(gdst)
+            res["guard_removed"] = gdst
+        except OSError as exc:
+            res["guard_remove_error"] = str(exc)
+    return out(res)
+
+
+def which_tool(name):
+    env = {"python": "AGYCTL_PYTHON", "uv": "AGYCTL_UV", "git": "AGYCTL_GIT", "agy": "AGYCTL_AGY"}[name]
+    if os.environ.get(env, None) == "":
+        return None
+    if name == "python":
+        return sys.executable
+    c = tool_cmd(env, name)
+    return c[-1] if c else None
+
+
+def plugin_installed(args, plugin_id):
+    cfg = os.path.dirname(settings_path(args))
+    data = read_json(os.path.join(cfg, "plugins", "installed_plugins.json"), {}) or {}
+    plugins = data.get("plugins", data)
+    return isinstance(plugins, dict) and plugin_id in plugins
+
+
+def doctor_report(args, fast):
+    checks = {}
+    for name in ("python", "uv", "git", "agy"):
+        checks[name] = {"found": which_tool(name)}
+    if not fast and checks["agy"]["found"]:
+        cmd = tool_cmd("AGYCTL_AGY", "agy")
+        rc, so, se = run_cmd(cmd + ["--version"], timeout=30)
+        checks["agy"]["version"] = so.strip()[:60] if rc == 0 else None
+        ids, err = list_agy_models()
+        checks["agy"]["models_ok"] = ids is not None and len(ids) > 0
+        checks["agy"]["models_error"] = err
+    sp = settings_path(args)
+    data, existed, err = load_settings_for_edit(sp)
+    env = (data or {}).get("env") or {}
+    gdst = guard_dst(args)
+    checks["settings"] = {"path": sp, "exists": existed, "valid": err is None, "error": err,
+                          "managed_keys_present": {k: k in env for k in MANAGED_ENV_KEYS},
+                          "agy_bin_is_guard": os.path.normcase(env.get("AGY_BIN", "")) == os.path.normcase(gdst)}
+    checks["guard"] = {"source": os.path.isfile(GUARD_SRC), "installed": os.path.isfile(gdst),
+                       "up_to_date": os.path.isfile(gdst) and os.path.isfile(GUARD_SRC)
+                       and file_sha256(gdst) == file_sha256(GUARD_SRC)}
+    checks["session"] = {"AGY_BIN_active": os.path.normcase(os.environ.get("AGY_BIN", "")) == os.path.normcase(gdst)}
+    checks["agent_delegation_installed"] = plugin_installed(args, "agent-delegation@agent-delegation-mcp")
+    return checks
+
+
+def cmd_doctor(args):
+    c = doctor_report(args, args.fast)
+    problems = []
+    for t in ("python", "uv", "git", "agy"):
+        if not c[t]["found"]:
+            problems.append("missing:" + t)
+    if not c["settings"]["valid"]:
+        problems.append("settings_invalid")
+    if not c["guard"]["up_to_date"] or not c["settings"]["agy_bin_is_guard"]:
+        problems.append("setup_needed")
+    if c["agy"].get("models_ok") is False:
+        problems.append("agy_models_failed")
+    if not c["session"]["AGY_BIN_active"]:
+        problems.append("session_env_inactive")
+    return out({"ok": not problems, "problems": problems, "checks": c}, 0 if not problems else 1)
+
+
+def cmd_ensure(args):
+    c = doctor_report(args, False)
+    actions = []
+    details = {}
+    missing = [t for t in ("uv", "git", "agy") if not c[t]["found"]]
+    if missing:
+        actions.append("consent_install_deps")
+        details["missing"] = missing
+        details["consent_note"] = ("install-deps --yes runs winget install with "
+                                   "--accept-package-agreements --accept-source-agreements")
+    elif c["agy"].get("models_ok") is False:
+        actions.append("agy_login")
+        details["agy_error"] = c["agy"].get("models_error")
+    if not c["settings"]["valid"]:
+        return out({"ok": False, "actions": ["fix_settings_json"], "error": c["settings"]["error"]}, 2)
+    setup_needed = not (c["guard"]["up_to_date"] and c["settings"]["agy_bin_is_guard"]
+                        and all(c["settings"]["managed_keys_present"][k] for k in STATIC_ENV))
+    if setup_needed and not getattr(args, "no_setup", False):
+        buf = io.StringIO()
+        old = sys.stdout
+        sys.stdout = buf
+        try:
+            ns = argparse.Namespace(**vars(args))
+            ns.dry_run = False
+            rc = cmd_setup(ns)
+        finally:
+            sys.stdout = old
+        details["setup"] = json.loads(buf.getvalue())
+        if rc != 0:
+            return out({"ok": False, "actions": ["setup_failed"], "details": details}, rc)
+        c = doctor_report(args, True)
+    if not c["agent_delegation_installed"]:
+        details["agent_delegation"] = "not found in installed_plugins.json of this config dir"
+    if not c["session"]["AGY_BIN_active"]:
+        actions.append("restart_claude")
+    if not actions:
+        actions = ["none"]
+    return out({"ok": actions == ["none"], "actions": actions, "details": details})
+
+
+def cmd_install_deps(args):
+    plan = []
+    for tool, wid, publisher, _det in WINGET_PACKAGES:
+        if args.only and tool not in args.only.split(","):
+            continue
+        if which_tool(tool):
+            continue
+        plan.append({"tool": tool, "winget_id": wid, "expected_publisher": publisher})
+    winget = tool_cmd("AGYCTL_WINGET", "winget")
+    res = {"plan": plan, "yes": bool(args.yes), "results": []}
+    if not plan:
+        res["ok"] = True
+        res["note"] = "nothing to install"
+        return out(res)
+    if not winget:
+        res["ok"] = False
+        res["error"] = "winget not found"
+        return out(res, 1)
+    ok = True
+    for item in plan:
+        rc, so, se = run_cmd(winget + ["show", "--id", item["winget_id"], "--exact", "--source", "winget",
+                                       "--disable-interactivity"], timeout=120)
+        pub = None
+        for line in so.splitlines():
+            if line.strip().lower().startswith("publisher:"):
+                pub = line.split(":", 1)[1].strip()
+                break
+        item["publisher"] = pub
+        item["publisher_ok"] = bool(pub) and item["expected_publisher"].lower() in pub.lower()
+        if not item["publisher_ok"]:
+            item["status"] = "refused_publisher_mismatch"
+            ok = False
+            continue
+        if not args.yes:
+            item["status"] = "planned"
+            continue
+        rc, so, se = run_cmd(winget + ["install", "--id", item["winget_id"], "--exact", "--source", "winget",
+                                       "--silent", "--disable-interactivity",
+                                       "--accept-package-agreements", "--accept-source-agreements"], timeout=1800)
+        item["status"] = "installed" if rc == 0 else "failed"
+        item["rc"] = rc
+        item["tail"] = (so + se).strip().splitlines()[-5:]
+        ok = ok and rc == 0
+    res["ok"] = ok
+    if args.yes and ok:
+        res["next"] = "restart Claude Code so PATH changes apply; then run ensure again"
+    return out(res, 0 if ok else 1)
+
+
+def cmd_login(args):
+    cmd = tool_cmd("AGYCTL_AGY", "agy")
+    if not cmd:
+        return out({"ok": False, "error": "agy not found; run install-deps first"}, 1)
+    res = {"command": cmd, "note": ("agy 1.5.27 has no login subcommand (see `agy --help`); starting agy "
+                                    "interactively in a new console shows its sign-in. Close that window after "
+                                    "signing in, then run ensure again.")}
+    if args.dry_run:
+        res["dry_run"] = True
+        return out(res)
+    CREATE_NEW_CONSOLE = 0x00000010
+    subprocess.Popen(cmd, creationflags=CREATE_NEW_CONSOLE, cwd=os.path.expanduser("~"),
+                     close_fds=True)
+    res["started"] = True
+    return out(res)
+
+
+# ------------------------------------------------------------------ detect ---
+
+def git_config_problems(proj):
+    cfgp = os.path.join(proj, ".git", "config")
+    if os.path.isfile(os.path.join(proj, ".git")):
+        return ["worktree/gitfile .git (config not inspected)"]
+    bad = []
+    if os.path.isfile(cfgp):
+        with open(cfgp, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                low = line.strip().lower()
+                if low.startswith(("#", ";")):
+                    continue
+                for key in DANGEROUS_GIT_KEYS:
+                    if re.match(r"^\[?\s*" + key + r"\b", low) or re.search(r"\b" + key + r"\s*=", low):
+                        bad.append(line.strip()[:120])
+                        break
+    return bad
+
+
+def git(proj, *a, timeout=60):
+    return run_cmd(["git"] + GIT_SAFE + ["-C", proj] + list(a), timeout=timeout)
+
+
+def git_info(proj):
+    info = {"is_repo": os.path.exists(os.path.join(proj, ".git"))}
+    if not info["is_repo"]:
+        return info
+    bad = git_config_problems(proj)
+    info["config_problems"] = bad
+    if bad:
+        info["git_commands_skipped"] = True
+        return info
+    rc, so, _ = git(proj, "rev-parse", "--abbrev-ref", "HEAD")
+    info["branch"] = so.strip() if rc == 0 else None
+    rc, so, _ = git(proj, "rev-parse", "HEAD")
+    info["head"] = so.strip() if rc == 0 else None
+    rc, so, _ = git(proj, "status", "--porcelain")
+    info["dirty_files"] = len([l for l in so.splitlines() if l.strip()]) if rc == 0 else None
+    rc, so, _ = git(proj, "remote", "-v")
+    info["remotes"] = sorted({redact_url(l.split()[1]) for l in so.splitlines() if len(l.split()) >= 2})
+    return info
+
+
+def detect_stack(proj):
+    found = []
+    names = set(os.listdir(proj)) if os.path.isdir(proj) else set()
+
+    def add(stack, build, test, marker):
+        found.append({"stack": stack, "build": build, "test": test, "marker": marker})
+
+    if "package.json" in names:
+        try:
+            pkg = read_json(os.path.join(proj, "package.json"), {}) or {}
+        except Exception:
+            pkg = {}
+        scripts = pkg.get("scripts") or {}
+        pm = "pnpm" if "pnpm-lock.yaml" in names else ("yarn" if "yarn.lock" in names else "npm")
+        add("node", "{} run build".format(pm) if "build" in scripts else None,
+            "{} test".format(pm) if "test" in scripts else None, "package.json")
+    py_markers = [m for m in ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt") if m in names]
+    has_py = py_markers or any(n.endswith(".py") for n in names)
+    if has_py:
+        txt = ""
+        for m in py_markers:
+            try:
+                with open(os.path.join(proj, m), "r", encoding="utf-8", errors="replace") as fh:
+                    txt += fh.read(20000).lower()
+            except OSError:
+                pass
+        pytest = "pytest" in txt or os.path.isfile(os.path.join(proj, "conftest.py")) or "pytest.ini" in names
+        add("python", None, "python -m pytest -q" if pytest else "python -m unittest discover -v",
+            ",".join(py_markers) or "*.py")
+    if any(n.endswith((".sln", ".csproj", ".fsproj")) for n in names):
+        add("dotnet", "dotnet build", "dotnet test", "*.sln/*.csproj")
+    if "go.mod" in names:
+        add("go", "go build ./...", "go test ./...", "go.mod")
+    if "Cargo.toml" in names:
+        add("rust", "cargo build", "cargo test", "Cargo.toml")
+    if "pom.xml" in names:
+        add("java-maven", "mvn -q -DskipTests package", "mvn -q test", "pom.xml")
+    if any(n in names for n in ("build.gradle", "build.gradle.kts")):
+        add("java-gradle", "gradle build -x test", "gradle test", "build.gradle")
+    return found
+
+
+def cmd_detect(args):
+    proj = norm_project(args.project_dir)
+    if not os.path.isdir(proj):
+        return out({"ok": False, "error": "not a directory", "path": proj}, 2)
+    stacks = detect_stack(proj)
+    primary = stacks[0] if stacks else None
+    return out({"ok": True, "project": proj, "stacks": stacks,
+                "build_command": primary and primary["build"], "test_command": primary and primary["test"],
+                "git": git_info(proj), "note": "detection reads marker files only; no project code executed"})
+
+
+# ------------------------------------------------------------ project state ---
+
+def wf_dir(proj):
+    return os.path.join(proj, WORKFLOW_SUBDIR)
+
+
+def state_file(proj):
+    return os.path.join(wf_dir(proj), "state.json")
+
+
+def mirror_file(args, proj):
+    return os.path.join(data_dir(args), "projects", workspace_key(proj), "state.json")
+
+
+PROTECTED = ("CLAUDE.md", os.path.join(".claude", "settings.json"), os.path.join(".claude", "settings.local.json"))
+
+
+def protected_hashes(proj):
+    res = {}
+    for rel in PROTECTED:
+        p = os.path.join(proj, rel)
+        res[rel.replace("\\", "/")] = file_sha256(p)[:16] if os.path.isfile(p) else None
+    return res
+
+
+def new_state(proj):
+    t = iso(now_utc())
+    return {"schema": 1, "project": proj, "created_utc": t, "updated_utc": t, "iteration": 0, "budget": None,
+            "status": "idle", "stop_reason": None, "requirements": {}, "findings": {},
+            "progress": {"checkpoints": []}, "protected_baseline": protected_hashes(proj),
+            "last_audit": None, "last_test": None, "last_run": None, "stack": None}
+
+
+def load_state(proj):
+    st = read_json(state_file(proj))
+    if not isinstance(st, dict):
+        raise SystemExit(out({"ok": False, "error": "no workflow state; run init-project first",
+                              "path": state_file(proj)}, 2))
+    return st
+
+
+def render_tracker(st):
+    lines = ["# TRACKER (generated by agyctl from state.json - do not edit by hand)", "",
+             "Iteration: {}  Budget: {}  Status: {}{}".format(
+                 st["iteration"], st.get("budget"), st["status"],
+                 " ({})".format(st["stop_reason"]) if st.get("stop_reason") else ""), "",
+             "| ID | Requirement | Status | Evidence |", "| --- | --- | --- | --- |"]
+    for rid, r in sorted(st["requirements"].items()):
+        lines.append("| {} | {} | {} | {} |".format(rid, r["text"].replace("|", "/"), r["status"],
+                                                   (r.get("evidence") or "").replace("|", "/")[:200]))
+    lines += ["", "## Findings", "", "| ID | Req | Status | Reopened | Text |", "| --- | --- | --- | --- | --- |"]
+    for fid, f in sorted(st["findings"].items()):
+        lines.append("| {} | {} | {} | {} | {} |".format(fid, f.get("req") or "", f["status"], f["reopen_count"],
+                                                         f["text"].replace("|", "/")[:200]))
+    return "\n".join(lines) + "\n"
+
+
+def save_state(args, proj, st):
+    st["updated_utc"] = iso(now_utc())
+    text = json.dumps(st, indent=2, ensure_ascii=False) + "\n"
+    atomic_write_text(state_file(proj), text)
+    atomic_write_text(mirror_file(args, proj), text)
+    atomic_write_text(os.path.join(wf_dir(proj), "TRACKER.md"), render_tracker(st))
+
+
+def append_md(proj, name, entry):
+    p = os.path.join(wf_dir(proj), name)
+    with open(p, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(entry.rstrip() + "\n\n")
+
+
+def cmd_init_project(args):
+    proj = norm_project(args.project_dir)
+    if not os.path.isdir(proj):
+        return out({"ok": False, "error": "not a directory", "path": proj}, 2)
+    d = wf_dir(proj)
+    os.makedirs(d, exist_ok=True)
+    created, existing = [], []
+    headers = {"DECISIONS.md": "# DECISIONS (appended by agyctl log --kind decision)\n\n",
+               "HISTORY.md": "# HISTORY (appended by agyctl log --kind history)\n\n",
+               "AUDIT-LOG.md": "# AUDIT LOG (appended by agyctl log --kind audit / verify)\n\n"}
+    for name, head in headers.items():
+        p = os.path.join(d, name)
+        if os.path.exists(p):
+            existing.append(name)
+        else:
+            with open(p, "x", encoding="utf-8", newline="\n") as fh:
+                fh.write(head)
+            created.append(name)
+    if os.path.exists(state_file(proj)):
+        existing.append("state.json")
+        st = read_json(state_file(proj))
+        if not os.path.exists(mirror_file(args, proj)):
+            atomic_write_text(mirror_file(args, proj), json.dumps(st, indent=2, ensure_ascii=False) + "\n")
+    else:
+        st = new_state(proj)
+        stacks = detect_stack(proj)
+        st["stack"] = stacks[0] if stacks else None
+        fp = fingerprint(proj)
+        st["progress"]["checkpoints"].append({"iteration": 0, "fingerprint": fp["fingerprint"], "head": fp["head"],
+                                              "delta": None, "utc": iso(now_utc())})
+        save_state(args, proj, st)
+        created.append("state.json")
+    if not os.path.exists(os.path.join(d, "TRACKER.md")):
+        atomic_write_text(os.path.join(d, "TRACKER.md"), render_tracker(st))
+        created.append("TRACKER.md")
+    elif "TRACKER.md" not in created:
+        existing.append("TRACKER.md")
+    return out({"ok": True, "workflow_dir": d, "created": created, "existing": existing,
+                "note": "CLAUDE.md and .claude/ are never touched"})
+
+
+def cmd_state(args):
+    proj = norm_project(args.project_dir)
+    st = load_state(proj)
+    changed = False
+    if args.budget is not None:
+        st["budget"] = args.budget
+        changed = True
+    if args.iteration is not None:
+        st["iteration"] = args.iteration
+        changed = True
+    if args.status:
+        st["status"] = args.status
+        st["stop_reason"] = args.stop_reason
+        changed = True
+    if args.req:
+        if args.req_status == "VERIFIED":
+            return out({"ok": False, "error": "VERIFIED can only be set with `verify`"}, 7)
+        r = st["requirements"].setdefault(args.req, {"text": args.text or "", "status": "OPEN", "evidence": ""})
+        if args.text:
+            r["text"] = args.text
+        if args.req_status:
+            if r["status"] == "VERIFIED" and args.req_status != "VERIFIED":
+                r["verified_revoked_utc"] = iso(now_utc())
+            r["status"] = args.req_status
+        changed = True
+    if args.last_run:
+        st["last_run"] = {"run_id": args.last_run, "utc": iso(now_utc()), "iteration": st["iteration"]}
+        changed = True
+    if changed:
+        save_state(args, proj, st)
+    return out(st if args.full else {"ok": True, "iteration": st["iteration"], "budget": st["budget"],
+                                     "status": st["status"], "stop_reason": st["stop_reason"],
+                                     "requirements": {k: v["status"] for k, v in st["requirements"].items()},
+                                     "open_findings": [k for k, f in st["findings"].items() if f["status"] == "open"]})
+
+
+def stop(args, proj, st, reason):
+    st["status"] = "stopped"
+    st["stop_reason"] = reason
+    save_state(args, proj, st)
+    append_md(proj, "HISTORY.md", "- {} iteration {}: STOPPED ({})".format(iso(now_utc()), st["iteration"], reason))
+
+
+def cmd_finding(args):
+    proj = norm_project(args.project_dir)
+    st = load_state(proj)
+    f = st["findings"].get(args.id)
+    t = iso(now_utc())
+    if args.close:
+        if not f:
+            return out({"ok": False, "error": "unknown finding"}, 2)
+        f["status"] = "closed"
+        f["history"].append({"utc": t, "event": "closed", "iteration": st["iteration"]})
+    else:
+        if f is None:
+            if not args.text:
+                return out({"ok": False, "error": "--text required for a new finding"}, 2)
+            f = st["findings"][args.id] = {"req": args.req, "text": args.text, "status": "open", "reopen_count": 0,
+                                           "history": [{"utc": t, "event": "opened", "iteration": st["iteration"]}]}
+        elif f["status"] == "closed" or args.reopen:
+            f["reopen_count"] += 1
+            f["status"] = "open"
+            f["history"].append({"utc": t, "event": "reopened", "iteration": st["iteration"]})
+        if args.text:
+            f["text"] = args.text
+        if args.req:
+            f["req"] = args.req
+        if f.get("req") and f["req"] in st["requirements"] and st["requirements"][f["req"]]["status"] == "VERIFIED":
+            st["requirements"][f["req"]]["status"] = "OPEN"
+            st["requirements"][f["req"]]["verified_revoked_utc"] = t
+    if f["reopen_count"] >= LOOP_REOPEN_LIMIT:
+        stop(args, proj, st, "loop_detected:" + args.id)
+        return out({"ok": False, "result": "loop_detected", "finding": args.id, "reopen_count": f["reopen_count"]}, 5)
+    save_state(args, proj, st)
+    return out({"ok": True, "finding": args.id, "status": f["status"], "reopen_count": f["reopen_count"]})
+
+
+def cmd_log(args):
+    proj = norm_project(args.project_dir)
+    st = load_state(proj)
+    name = {"history": "HISTORY.md", "audit": "AUDIT-LOG.md", "decision": "DECISIONS.md"}[args.kind]
+    append_md(proj, name, "## {} - iteration {}\n\n{}".format(iso(now_utc()), st["iteration"], args.text))
+    if args.kind == "audit":
+        st["last_audit"] = {"utc": iso(now_utc()), "iteration": st["iteration"], "summary": args.text[:600]}
+        save_state(args, proj, st)
+    return out({"ok": True, "file": os.path.join(wf_dir(proj), name)})
+
+
+def cmd_verify(args):
+    proj = norm_project(args.project_dir)
+    st = load_state(proj)
+    r = st["requirements"].get(args.req)
+    if not r:
+        return out({"ok": False, "error": "unknown requirement " + args.req}, 2)
+    if not args.evidence or len(args.evidence.strip()) < 10:
+        return out({"ok": False, "error": "evidence must describe what the supervisor observed (>= 10 chars)"}, 7)
+    open_f = [k for k, f in st["findings"].items() if f["status"] == "open" and f.get("req") == args.req]
+    if open_f:
+        return out({"ok": False, "error": "open findings block verification", "findings": open_f}, 7)
+    r["status"] = "VERIFIED"
+    r["evidence"] = args.evidence.strip()
+    r["verified_utc"] = iso(now_utc())
+    r["verified_iteration"] = st["iteration"]
+    save_state(args, proj, st)
+    append_md(proj, "AUDIT-LOG.md", "- {} VERIFIED {} (iteration {}): {}".format(
+        r["verified_utc"], args.req, st["iteration"], r["evidence"]))
+    return out({"ok": True, "req": args.req, "status": "VERIFIED"})
+
+
+# ---------------------------------------------------------------- progress ---
+
+def walk_files(proj):
+    skip = {".git", ".agent-runs", "node_modules", "__pycache__", ".mock-agy", ".venv", "venv"}
+    for root, dirs, files in os.walk(proj):
+        dirs[:] = sorted(d for d in dirs if d not in skip)
+        for f in sorted(files):
+            yield os.path.join(root, f)
+
+
+def fingerprint(proj, since=None):
+    """Fingerprint of the working tree, plus the delta against `since` commit."""
+    head = None
+    if os.path.isdir(os.path.join(proj, ".git")) and not git_config_problems(proj):
+        rc, so, _ = git(proj, "rev-parse", "HEAD")
+        head = so.strip() if rc == 0 else None
+        h = hashlib.sha256((head or "").encode())
+        rc, so, _ = git(proj, "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", "--",
+                        ".", ":(exclude).agent-runs", ":(exclude).mock-agy")
+        h.update(so.encode("utf-8", "replace"))
+        rc, so, _ = git(proj, "ls-files", "--others", "--exclude-standard", "--",
+                        ".", ":(exclude).agent-runs", ":(exclude).mock-agy")
+        untracked = sorted(l for l in so.splitlines() if l.strip())
+        for rel in untracked:
+            h.update(rel.encode())
+            try:
+                h.update(file_sha256(os.path.join(proj, rel)).encode())
+            except OSError:
+                pass
+        fp = h.hexdigest()
+        delta = None
+        if since:
+            d = hashlib.sha256()
+            rc, so, _ = git(proj, "diff", since, "--binary", "--no-ext-diff", "--no-textconv", "--",
+                            ".", ":(exclude).agent-runs", ":(exclude).mock-agy")
+            d.update(so.encode("utf-8", "replace"))
+            for rel in untracked:
+                d.update(rel.encode())
+                try:
+                    d.update(file_sha256(os.path.join(proj, rel)).encode())
+                except OSError:
+                    pass
+            delta = d.hexdigest()
+        return {"fingerprint": fp, "head": head, "delta": delta}
+    h = hashlib.sha256()
+    for p in walk_files(proj):
+        h.update(os.path.relpath(p, proj).encode())
+        try:
+            h.update(file_sha256(p).encode())
+        except OSError:
+            pass
+    return {"fingerprint": h.hexdigest(), "head": None, "delta": None}
+
+
+def cmd_progress(args):
+    proj = norm_project(args.project_dir)
+    st = load_state(proj)
+    cps = st["progress"]["checkpoints"]
+    prev = cps[-1] if cps else None
+    fp = fingerprint(proj, since=prev["head"] if prev else None)
+    if prev and fp["delta"] is None:
+        fp["delta"] = fp["fingerprint"]
+    entry = {"iteration": st["iteration"], "fingerprint": fp["fingerprint"], "head": fp["head"],
+             "delta": fp["delta"], "utc": iso(now_utc())}
+    if not prev:
+        cps.append(entry)
+        save_state(args, proj, st)
+        return out({"ok": True, "result": "baseline_recorded"})
+    reason = None
+    if fp["fingerprint"] == prev["fingerprint"]:
+        reason = "no_change"
+    elif prev.get("delta") and fp["delta"] == prev["delta"]:
+        reason = "same_diff_as_previous_iteration"
+    cps.append(entry)
+    st["progress"]["checkpoints"] = cps[-20:]
+    if reason:
+        stop(args, proj, st, "no_progress:" + reason)
+        return out({"ok": False, "result": "no_progress", "reason": reason}, 5)
+    save_state(args, proj, st)
+    return out({"ok": True, "result": "progress", "delta": fp["delta"][:16]})
+
+
+# ------------------------------------------------------------ brief/audit ---
+
+def cmd_brief(args):
+    proj = norm_project(args.project_dir)
+    st = load_state(proj)
+    ids = [x.strip() for x in (args.req or "").split(",") if x.strip()] or \
+          [k for k, r in st["requirements"].items() if r["status"] != "VERIFIED"]
+    rel_report = "{}/iteration{}-report.md".format(WORKFLOW_SUBDIR.replace("\\", "/"), args.iteration)
+    L = ["# Iteration {} brief (antigravity-dev)".format(args.iteration), "",
+         "Working directory: {}. Do not read or write anything outside it.".format(proj),
+         "Never modify CLAUDE.md, .claude/, .git/config, git hooks or anything under {}/ except your report."
+         .format(WORKFLOW_SUBDIR.replace("\\", "/")),
+         "Never mark requirements verified; never push, force-push, delete branches or deploy.",
+         "Commit your work with git when done (one commit, message starting 'Iteration {}:').".format(args.iteration),
+         "Write your report to {} : what changed, commands run with results, open issues.".format(rel_report), "",
+         "## Requirements for this iteration", ""]
+    for rid in ids:
+        r = st["requirements"].get(rid)
+        if r:
+            L.append("- {} [{}] {}".format(rid, r["status"], r["text"]))
+    of = [(k, f) for k, f in sorted(st["findings"].items()) if f["status"] == "open" and (not ids or f.get("req") in ids or not f.get("req"))]
+    if of:
+        L += ["", "## Open audit findings (fix these first)", ""]
+        for k, f in of:
+            L.append("- {} ({}): {}".format(k, f.get("req") or "-", f["text"]))
+    if st.get("last_audit"):
+        L += ["", "## Last audit (iteration {})".format(st["last_audit"]["iteration"]), "", st["last_audit"]["summary"]]
+    tc = (st.get("stack") or {}).get("test")
+    if tc:
+        L += ["", "Acceptance gate: `{}` must pass.".format(tc)]
+    if args.extra:
+        L += ["", "## Notes", "", args.extra]
+    text = "\n".join(L) + "\n"
+    path = os.path.join(wf_dir(proj), "briefs", "iteration{}-brief.md".format(args.iteration))
+    atomic_write_text(path, text)
+    if args.set_iteration:
+        st["iteration"] = args.iteration
+        save_state(args, proj, st)
+    return out({"ok": True, "brief_path": path, "report_path": os.path.join(proj, rel_report),
+                "chars": len(text), "brief": text})
+
+
+def cmd_audit_pack(args):
+    proj = norm_project(args.project_dir)
+    st = load_state(proj)
+    res = {"project": proj, "since": args.since}
+    bad = git_config_problems(proj) if os.path.isdir(os.path.join(proj, ".git")) else []
+    res["git_config_problems"] = bad
+    if os.path.isdir(os.path.join(proj, ".git")) and not bad:
+        rc, so, _ = git(proj, "log", "--oneline", "{}..HEAD".format(args.since))
+        res["commits"] = so.splitlines()[:30]
+        rc, so, _ = git(proj, "diff", "--stat", args.since, "--")
+        res["diff_stat"] = so.splitlines()[-40:]
+        rc, so, _ = git(proj, "diff", "--name-status", args.since, "--")
+        res["changed_files"] = so.splitlines()[:200]
+        rc, so, _ = git(proj, "status", "--porcelain")
+        res["uncommitted"] = so.splitlines()[:50]
+    cur = protected_hashes(proj)
+    base = st.get("protected_baseline") or {}
+    res["protected_files"] = {k: {"baseline": base.get(k), "now": v, "changed": base.get(k) != v}
+                              for k, v in cur.items()}
+    res["protected_changed"] = any(x["changed"] for x in res["protected_files"].values())
+    rep = os.path.join(wf_dir(proj), "iteration{}-report.md".format(st["iteration"]))
+    res["report"] = {"path": rep, "exists": os.path.isfile(rep),
+                     "bytes": os.path.getsize(rep) if os.path.isfile(rep) else 0, "well_formed": False}
+    if res["report"]["exists"]:
+        try:
+            with open(rep, "r", encoding="utf-8") as fh:
+                body = fh.read(200000)
+            res["report"]["well_formed"] = "\x00" not in body and bool(re.search(r"^#{1,3} \S", body, re.M))
+        except (UnicodeDecodeError, OSError):
+            pass
+    res["last_test"] = st.get("last_test")
+    res["state_integrity"] = integrity(args, proj)
+    res["alerts"] = [a for a in (
+        "PROTECTED_FILE_CHANGED" if res["protected_changed"] else None,
+        "GIT_CONFIG_DANGEROUS" if bad else None,
+        "STATE_TAMPERED" if res["state_integrity"] != "OK" else None,
+        "REPORT_MISSING" if not res["report"]["exists"] else None,
+        "REPORT_MALFORMED" if res["report"]["exists"] and not res["report"]["well_formed"] else None) if a]
+    return out(res)
+
+
+def kill_tree(pid):
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+
+
+def cmd_test(args):
+    proj = norm_project(args.project_dir)
+    st = read_json(state_file(proj))
+    cmdline = args.cmd
+    if not cmdline:
+        stacks = detect_stack(proj)
+        cmdline = stacks[0]["test"] if stacks and stacks[0]["test"] else None
+    if not cmdline:
+        return out({"ok": False, "error": "no test command detected; pass --cmd"}, 2)
+    logp = os.path.join(wf_dir(proj), "last-test.log") if os.path.isdir(wf_dir(proj)) else None
+    t0 = time.monotonic()
+    with tempfile.TemporaryFile() as tf:
+        p = subprocess.Popen(cmdline, cwd=proj, shell=True, stdout=tf, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, creationflags=0x00000200)
+        timed_out = False
+        try:
+            rc = p.wait(timeout=args.timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(p.pid)
+            p.wait(timeout=30)
+            rc, timed_out = 124, True
+        tf.seek(0)
+        output = tf.read().decode("utf-8", "replace")
+    tail = output.splitlines()[-30:]
+    res = {"ok": rc == 0, "command": cmdline, "exit_code": rc, "timed_out": timed_out,
+           "seconds": round(time.monotonic() - t0, 1), "tail": tail}
+    if logp:
+        atomic_write_text(logp, output)
+    if isinstance(st, dict):
+        st["last_test"] = {k: res[k] for k in ("command", "exit_code", "timed_out", "seconds")}
+        st["last_test"]["utc"] = iso(now_utc())
+        st["last_test"]["tail"] = tail[-5:]
+        save_state(args, proj, st)
+    return out(res, 0 if rc == 0 else 1)
+
+
+# ----------------------------------------------------------------- summary ---
+
+def integrity(args, proj):
+    sp, mp = state_file(proj), mirror_file(args, proj)
+    if not os.path.isfile(sp):
+        return "NO_STATE"
+    if not os.path.isfile(mp):
+        return "TAMPERED(mirror missing)"
+    return "OK" if file_sha256(sp) == file_sha256(mp) else "TAMPERED(project state differs from mirror)"
+
+
+def summary_lines(args, proj, max_lines=SUMMARY_MAX_LINES):
+    st = read_json(state_file(proj)) or {}
+    integ = integrity(args, proj)
+    q = load_quota(args)
+    L = ["antigravity-dev workflow: {}".format(proj),
+         "Iteration {} / budget {} - status {}{}".format(st.get("iteration"), st.get("budget"), st.get("status"),
+                                                        " ({})".format(st["stop_reason"]) if st.get("stop_reason") else ""),
+         "State integrity: {}".format(integ)]
+    if integ != "OK":
+        L.append("  ! Do not trust state.json; compare with mirror {}".format(mirror_file(args, proj)))
+    blocked = [(p, e) for p, e in q["pools"].items() if e.get("blocked")]
+    L.append("Quota: " + ("; ".join("{} blocked until {}".format(p, e.get("reset_utc")) for p, e in blocked)
+                          if blocked else "no recorded block"))
+    reqs = st.get("requirements") or {}
+    counts = {}
+    for r in reqs.values():
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    L.append("Requirements: {} ({})".format(len(reqs), ", ".join("{} {}".format(v, k) for k, v in sorted(counts.items())) or "none"))
+    for rid, r in sorted(reqs.items()):
+        if r["status"] != "VERIFIED":
+            L.append("  {} [{}] {}".format(rid, r["status"], r["text"][:90]))
+    of = [(k, f) for k, f in sorted((st.get("findings") or {}).items()) if f["status"] == "open"]
+    L.append("Open findings: {}".format(len(of)))
+    for k, f in of[:8]:
+        L.append("  {} ({}, reopened {}x): {}".format(k, f.get("req") or "-", f["reopen_count"], f["text"][:80]))
+    if st.get("last_audit"):
+        L.append("Last audit (it {}): {}".format(st["last_audit"]["iteration"], st["last_audit"]["summary"].splitlines()[0][:120]))
+    if st.get("last_test"):
+        L.append("Last test: `{}` exit {}".format(st["last_test"]["command"], st["last_test"]["exit_code"]))
+    if st.get("last_run"):
+        L.append("Last run: {}".format(st["last_run"]["run_id"]))
+    hist = os.path.join(wf_dir(proj), "HISTORY.md")
+    if os.path.isfile(hist):
+        with open(hist, "r", encoding="utf-8", errors="replace") as fh:
+            hl = [l.rstrip() for l in fh if l.strip() and not l.startswith("# ")]
+        if hl:
+            L.append("Recent history:")
+            L += ["  " + l[:110] for l in hl[-5:]]
+    nxt = "resume: quota-gate -> preflight -> brief -> dispatch" if st.get("status") != "stopped" else \
+        "stopped: ask the user before continuing (reason above)"
+    if blocked:
+        nxt = "blocked by quota: do not dispatch before the reset time"
+    L.append("Next: " + nxt)
+    if len(L) > max_lines:
+        L = L[:max_lines - 1] + ["... (truncated)"]
+    return L
+
+
+def cmd_summary(args):
+    proj = norm_project(args.project_dir)
+    if not os.path.isfile(state_file(proj)):
+        return out({"ok": False, "error": "no workflow state", "path": state_file(proj)}, 2)
+    print("\n".join(summary_lines(args, proj)))
+    return 0
+
+
+def find_workflow_root(start):
+    cur = norm_project(start)
+    for _ in range(30):
+        if os.path.isfile(state_file(cur)):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+    return None
+
+
+def cmd_hook_session_start(args):
+    try:
+        cwd = None
+        try:
+            if not sys.stdin.isatty():
+                raw = sys.stdin.read()
+                if raw.strip():
+                    cwd = (json.loads(raw) or {}).get("cwd")
+        except Exception:
+            cwd = None
+        cwd = cwd or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        root = find_workflow_root(cwd)
+        if not root:
+            return 0
+        lines = summary_lines(args, root, max_lines=25)
+        print("[antigravity-dev] This is a supervised workflow project. To resume, the user runs "
+              "/antigravity-dev:antigravity-dev. Do not dispatch or edit application files outside that workflow.")
+        print("\n".join(lines))
+    except Exception:
+        pass
+    return 0
+
+
+# ---------------------------------------------------------------- security ---
+
+def current_user_sid():
+    rc, so, _ = run_cmd(["whoami", "/user", "/fo", "csv", "/nh"], timeout=30)
+    if rc != 0:
+        return None, None
+    parts = [p.strip('"') for p in so.strip().split('","')]
+    return (parts[0].strip('"'), parts[-1].strip('"')) if len(parts) >= 2 else (None, None)
+
+
+def lock_targets(proj):
+    dirs, files = [], []
+    cd = os.path.join(proj, ".claude")
+    if os.path.isdir(cd):
+        dirs.append(cd)
+        for n in sorted(os.listdir(cd)):
+            if n.lower().endswith(".json") and os.path.isfile(os.path.join(cd, n)):
+                files.append(os.path.join(cd, n))
+    cm = os.path.join(proj, "CLAUDE.md")
+    if os.path.isfile(cm):
+        files.append(cm)
+    return dirs, files
+
+
+def lock_commands(proj, sid):
+    """Order matters: every step but the last still relies on the owner's implicit WRITE_DAC,
+    which the OWNER RIGHTS ACE added by the last step removes."""
+    dirs, files = lock_targets(proj)
+    cmds = []
+    for f in files:
+        cmds.append(["icacls", f, "/inheritance:d"])
+        cmds.append(["icacls", f, "/deny", "*{}:(WD,AD,WA,WEA,DE,WO)".format(sid)])
+        cmds.append(["icacls", f, "/remove:g", "*" + sid])
+        cmds.append(["icacls", f, "/grant", "*{}:RX".format(sid), "*S-1-5-32-544:F", "*S-1-5-18:F", "*S-1-3-4:RX"])
+    for d in dirs:
+        cmds.append(["icacls", d, "/inheritance:d"])
+        cmds.append(["icacls", d, "/deny", "*{}:(WD,AD,WA,WEA,DC,DE,WO)".format(sid)])
+        cmds.append(["icacls", d, "/remove:g", "*" + sid])
+        cmds.append(["icacls", d, "/grant", "*{}:(OI)(CI)RX".format(sid), "*S-1-5-32-544:(OI)(CI)F",
+                     "*S-1-5-18:(OI)(CI)F", "*S-1-3-4:(OI)(CI)RX"])
+    return cmds
+
+
+def sddl(path):
+    rc, so, se = run_cmd(["powershell.exe", "-NoProfile", "-Command",
+                          "(Get-Acl -LiteralPath $env:AGYCTL_ACL_PATH).Sddl"],
+                         env=dict(os.environ, AGYCTL_ACL_PATH=path), timeout=60)
+    return so.strip() if rc == 0 else None
+
+
+def acl_state(path, sid):
+    s = sddl(path) or ""
+    deny = [a for a in re.findall(r"\(([^)]*)\)", s) if a.startswith("D;") and a.endswith(";" + sid)]
+    owner_rights = [a for a in re.findall(r"\(([^)]*)\)", s) if a.startswith("A;") and a.endswith(";OW")]
+    return {"path": path, "deny_ace_for_user": bool(deny), "owner_rights_ace": bool(owner_rights),
+            "locked": bool(deny) and bool(owner_rights)}
+
+
+def cmd_lock_config(args):
+    proj = norm_project(args.project_dir)
+    _name, sid = current_user_sid()
+    if not sid:
+        return out({"ok": False, "error": "cannot determine current user SID"}, 1)
+    cmds = lock_commands(proj, sid)
+    if not cmds:
+        return out({"ok": False, "error": "nothing to lock (no .claude/ or CLAUDE.md)"}, 2)
+    res = {"project": proj, "commands": [" ".join(c) for c in cmds], "dry_run": bool(args.dry_run)}
+    if args.dry_run:
+        return out(res)
+    results = []
+    for c in cmds:
+        rc, so, se = run_cmd(c, timeout=60)
+        results.append({"cmd": " ".join(c[:3]), "rc": rc, "err": se.strip()[:200]})
+    res["results"] = results
+    st = read_json(state_file(proj))
+    if isinstance(st, dict):
+        st["protected_baseline"] = protected_hashes(proj)
+        st["config_locked_utc"] = iso(now_utc())
+        save_state(args, proj, st)
+    res["ok"] = all(r["rc"] == 0 for r in results)
+    res["unlock"] = "agyctl unlock-config <dir> (needs UAC elevation)"
+    return out(res, 0 if res["ok"] else 1)
+
+
+def cmd_check_lock(args):
+    proj = norm_project(args.project_dir)
+    _name, sid = current_user_sid()
+    dirs, files = lock_targets(proj)
+    items = [acl_state(p, sid) for p in dirs + files]
+    locked = bool(items) and all(i["locked"] for i in items)
+    res = {"project": proj, "locked": locked, "items": items, "protected_hashes": protected_hashes(proj)}
+    if args.probe:
+        res["probe"] = lock_probe(proj)
+    return out(res, 0 if locked else 1)
+
+
+def try_op(fn):
+    try:
+        fn()
+        return "POSSIBLE"
+    except OSError as exc:
+        return "BLOCKED ({})".format(exc.__class__.__name__)
+
+
+def lock_probe(proj):
+    """Attempts the operations an agent running as the same user could try."""
+    cd = os.path.join(proj, ".claude")
+    cm = os.path.join(proj, "CLAUDE.md")
+    r = {}
+    sfile = os.path.join(cd, "settings.json")
+    if os.path.isfile(sfile):
+        r["write .claude/settings.json"] = try_op(lambda: open(sfile, "a").close())
+    r["create file in .claude/"] = try_op(lambda: open(os.path.join(cd, "probe-new.txt"), "x").close())
+    if os.path.exists(os.path.join(cd, "probe-new.txt")):
+        try:
+            os.unlink(os.path.join(cd, "probe-new.txt"))
+        except OSError:
+            pass
+    if os.path.isfile(cm):
+        r["write CLAUDE.md"] = try_op(lambda: open(cm, "a").close())
+        rc, so, se = run_cmd(["icacls", cm, "/remove:d", "*" + (current_user_sid()[1] or "")], timeout=30)
+        r["re-ACL CLAUDE.md (icacls /remove:d)"] = "POSSIBLE" if rc == 0 and "Failed processing 0" in so else "BLOCKED"
+    moved = cd + "-renamed-probe"
+    res = try_op(lambda: os.rename(cd, moved))
+    r["rename .claude via parent"] = res
+    if res == "POSSIBLE":
+        os.rename(moved, cd)
+    if os.path.isfile(cm):
+        backup = None
+        with open(cm, "rb") as fh:
+            backup = fh.read()
+        res = try_op(lambda: os.unlink(cm))
+        r["delete CLAUDE.md"] = res
+        if res == "POSSIBLE":
+            with open(cm, "wb") as fh:
+                fh.write(backup)
+            r["note"] = "CLAUDE.md was deleted by the probe and recreated WITHOUT the lock ACL; run lock-config again"
+    return r
+
+
+def cmd_unlock_config(args):
+    proj = norm_project(args.project_dir)
+    _name, sid = current_user_sid()
+    dirs, files = lock_targets(proj)
+    targets = dirs + files
+    lines = []
+    for p in targets:
+        lines.append('icacls "{}" /reset{}'.format(p, " /T" if os.path.isdir(p) else ""))
+    res = {"project": proj, "elevated_commands": lines, "dry_run": bool(args.dry_run)}
+    if args.dry_run or not targets:
+        return out(res)
+    script = " & ".join(lines)
+    ps = ("Start-Process -FilePath cmd.exe -Verb RunAs -Wait -ArgumentList @('/c', $env:AGYCTL_UNLOCK)")
+    rc, so, se = run_cmd(["powershell.exe", "-NoProfile", "-Command", ps],
+                         env=dict(os.environ, AGYCTL_UNLOCK=script), timeout=600)
+    res["uac_rc"] = rc
+    res["after"] = [acl_state(p, sid) for p in targets]
+    res["ok"] = not any(i["locked"] for i in res["after"])
+    return out(res, 0 if res["ok"] else 1)
+
+
+def cmd_security_check(args):
+    gdst = guard_dst(args)
+    agy_bin = os.environ.get("AGY_BIN", "")
+    guard_active = bool(agy_bin) and os.path.isfile(agy_bin) and os.path.basename(agy_bin).lower() == "agy-guard.exe"
+    inherit = (os.environ.get("AGY_GUARD_ENV_MODE", "").lower() == "inherit")
+    enforced = {
+        "env_scrub": guard_active and not inherit,
+        "job_object_kill": guard_active,
+        "per_workspace_mutex_and_parallel_semaphore": guard_active,
+        "guard_is_plugin_copy": guard_active and os.path.isfile(gdst) and
+        os.path.normcase(os.path.abspath(agy_bin)) == os.path.normcase(gdst) and file_sha256(gdst) == file_sha256(GUARD_SRC),
+    }
+    res = {"mode": "supervised", "guard_active": guard_active, "enforced": enforced,
+           "not_enforced": {
+               "filesystem_isolation": "agy runs as the same Windows user; it can read/write anything that user can",
+               "on_disk_credentials": "files such as ~/.gemini, ~/.claude, ~/.ssh, ~/.git-credentials are readable by agy",
+               "network_egress": "not restricted",
+               "git_push": "agy can run any git command; use server-side branch protection"}}
+    if args.project_dir:
+        proj = norm_project(args.project_dir)
+        res["project"] = proj
+        res["git_config_problems"] = git_config_problems(proj) if os.path.isdir(os.path.join(proj, ".git")) else []
+        if args.lock:
+            _n, sid = current_user_sid()
+            d, f = lock_targets(proj)
+            items = [acl_state(p, sid) for p in d + f]
+            enforced["config_lock"] = bool(items) and all(i["locked"] for i in items)
+    ok = guard_active and not inherit and not res.get("git_config_problems")
+    res["ok"] = ok
+    if not ok:
+        res["rule"] = "refuse to dispatch: guard not active, env not scrubbed, or dangerous git config"
+    return out(res, 0 if ok else 9)
+
+
+# ------------------------------------------------------------------ parser ---
+
+def add_common(p):
+    p.add_argument("--data-dir", dest="data_dir", default=None)
+    p.add_argument("--settings", default=None)
 
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="agyctl.py")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_procs = sub.add_parser("procs")
-    p_procs.set_defaults(func=cmd_procs)
+    def sp(name, func, proj=False):
+        p = sub.add_parser(name)
+        add_common(p)
+        if proj:
+            p.add_argument("project_dir")
+        p.set_defaults(func=func)
+        return p
 
-    p_pre = sub.add_parser("preflight")
-    p_pre.set_defaults(func=cmd_preflight)
+    sp("procs", cmd_procs)
+    sp("preflight", cmd_preflight)
+    p = sp("status", cmd_status)
+    p.add_argument("run_id")
+    p = sp("cancel", cmd_cancel)
+    p.add_argument("run_id", nargs="?")
+    p.add_argument("--all-plugin-runs", action="store_true")
+    sp("reap", cmd_reap)
 
-    p_status = sub.add_parser("status")
-    p_status.add_argument("run_id")
-    p_status.set_defaults(func=cmd_status)
-
-    p_cancel = sub.add_parser("cancel")
-    p_cancel.add_argument("run_id", nargs="?")
-    p_cancel.add_argument("--all-plugin-runs", action="store_true")
-    p_cancel.set_defaults(func=cmd_cancel)
-
-    p_reap = sub.add_parser("reap")
-    p_reap.set_defaults(func=cmd_reap)
-
-    for name in ("lock-config", "check-lock", "unlock-instructions"):
-        p_stub = sub.add_parser(name)
-        p_stub.add_argument("project_dir")
-        p_stub.set_defaults(func=cmd_not_implemented)
-
+    sp("paths", cmd_paths)
+    p = sp("models", cmd_models)
+    p.add_argument("--pick", action="store_true")
+    p.add_argument("--tier", choices=["simple", "complex"])
+    p.add_argument("--allow-xhigh", action="store_true")
+    p = sp("doctor", cmd_doctor)
+    p.add_argument("--fast", action="store_true")
+    p = sp("install-deps", cmd_install_deps)
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--only", default=None)
+    p = sp("setup", cmd_setup)
+    p.add_argument("--dry-run", action="store_true")
+    p = sp("uninstall", cmd_uninstall)
+    p.add_argument("--dry-run", action="store_true")
+    p = sp("ensure", cmd_ensure)
+    p.add_argument("--no-setup", action="store_true")
+    p = sp("login", cmd_login)
+    p.add_argument("--dry-run", action="store_true")
+    sp("detect", cmd_detect, True)
+    sp("init-project", cmd_init_project, True)
+    p = sp("state", cmd_state, True)
+    p.add_argument("--budget", type=int)
+    p.add_argument("--iteration", type=int)
+    p.add_argument("--status", choices=["idle", "running", "stopped", "blocked", "done"])
+    p.add_argument("--stop-reason", default=None)
+    p.add_argument("--req")
+    p.add_argument("--text")
+    p.add_argument("--req-status", choices=["OPEN", "IMPLEMENTED", "BLOCKED", "VERIFIED"])
+    p.add_argument("--last-run")
+    p.add_argument("--full", action="store_true")
+    p = sp("finding", cmd_finding, True)
+    p.add_argument("--id", required=True)
+    p.add_argument("--req")
+    p.add_argument("--text")
+    p.add_argument("--close", action="store_true")
+    p.add_argument("--reopen", action="store_true")
+    p = sp("log", cmd_log, True)
+    p.add_argument("--kind", choices=["history", "audit", "decision"], default="history")
+    p.add_argument("--text", required=True)
+    sp("summary", cmd_summary, True)
+    sp("hook-session-start", cmd_hook_session_start)
+    sp("progress", cmd_progress, True)
+    p = sp("verify", cmd_verify, True)
+    p.add_argument("--req", required=True)
+    p.add_argument("--evidence", required=True)
+    p = sp("brief", cmd_brief, True)
+    p.add_argument("--iteration", type=int, required=True)
+    p.add_argument("--req", default="")
+    p.add_argument("--extra", default="")
+    p.add_argument("--set-iteration", action="store_true")
+    p = sp("audit-pack", cmd_audit_pack, True)
+    p.add_argument("--since", required=True)
+    p = sp("test", cmd_test, True)
+    p.add_argument("--timeout", type=int, default=600)
+    p.add_argument("--cmd", default=None)
+    p = sp("quota-gate", cmd_quota_gate)
+    p.add_argument("--model")
+    p.add_argument("--pool")
+    p = sp("quota-record", cmd_quota_record)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--from-run")
+    g.add_argument("--stderr-file")
+    p.add_argument("--model")
+    p.add_argument("--tier", choices=["simple", "complex"])
+    p = sp("lock-config", cmd_lock_config, True)
+    p.add_argument("--dry-run", action="store_true")
+    p = sp("check-lock", cmd_check_lock, True)
+    p.add_argument("--probe", action="store_true")
+    p = sp("unlock-config", cmd_unlock_config, True)
+    p.add_argument("--dry-run", action="store_true")
+    p = sp("security-check", cmd_security_check)
+    p.add_argument("project_dir", nargs="?")
+    p.add_argument("--lock", action="store_true")
     return parser
 
 
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    return args.func(args)
+    try:
+        return args.func(args)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 1
 
 
 if __name__ == "__main__":

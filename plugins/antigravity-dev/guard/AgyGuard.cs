@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -32,7 +33,10 @@ namespace AgyGuard
         private const int TokenIntegrityLevel = 25;
         private const uint SE_GROUP_INTEGRITY = 0x00000020;
 
-        private const string SingleRunMutexName = @"Local\AgyGuardSingleRun";
+        private const string WorkspaceMutexPrefix = @"Local\AgyGuard-";
+        private const string ParallelSemaphoreName = @"Local\AgyGuardParallel";
+        private const int DefaultMaxParallel = 1;
+        private const int MaxParallelCap = 4;
         private const int DefaultMaxSeconds = 3900;
 
         private static readonly HashSet<string> AllowedEnvVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -267,6 +271,8 @@ namespace AgyGuard
             bool needsLock = HasPrintToken(args);
             Mutex singleRunMutex = null;
             bool mutexOwned = false;
+            Semaphore parallelSemaphore = null;
+            bool semaphoreOwned = false;
 
             IntPtr hJob = IntPtr.Zero;
             IntPtr hLowToken = IntPtr.Zero;
@@ -278,7 +284,7 @@ namespace AgyGuard
                 if (needsLock)
                 {
                     bool createdNew;
-                    singleRunMutex = new Mutex(false, SingleRunMutexName, out createdNew);
+                    singleRunMutex = new Mutex(false, GetWorkspaceMutexName(), out createdNew);
                     try
                     {
                         mutexOwned = singleRunMutex.WaitOne(0, false);
@@ -293,6 +299,23 @@ namespace AgyGuard
                         Console.Error.WriteLine("agy-guard: another agy dispatch is already running");
                         return 75;
                     }
+
+                    int maxParallel = GetMaxParallel();
+                    bool semCreated;
+                    parallelSemaphore = new Semaphore(maxParallel, maxParallel, ParallelSemaphoreName, out semCreated);
+                    try
+                    {
+                        semaphoreOwned = parallelSemaphore.WaitOne(0, false);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        semaphoreOwned = true;
+                    }
+                    if (!semaphoreOwned)
+                    {
+                        Console.Error.WriteLine("agy-guard: another agy dispatch is already running (parallel limit reached)");
+                        return 75;
+                    }
                 }
 
                 string realTarget = GetRealTarget();
@@ -301,6 +324,11 @@ namespace AgyGuard
 
                 StringBuilder childCmdLine = new StringBuilder();
                 childCmdLine.Append('"').Append(realTarget).Append('"');
+                string targetPrefix = Environment.GetEnvironmentVariable("AGY_GUARD_TARGET_PREFIX");
+                if (!string.IsNullOrEmpty(targetPrefix) && targetPrefix.Trim().Length > 0)
+                {
+                    childCmdLine.Append(' ').Append(targetPrefix.Trim());
+                }
                 if (strippedArgs.Length > 0)
                 {
                     if (strippedArgs[0] != ' ' && strippedArgs[0] != '\t')
@@ -312,10 +340,7 @@ namespace AgyGuard
 
                 string envMode = Environment.GetEnvironmentVariable("AGY_GUARD_ENV_MODE");
                 bool inheritEnv = string.Equals(envMode, "inherit", StringComparison.OrdinalIgnoreCase);
-                if (!inheritEnv)
-                {
-                    lpEnv = BuildScrubbedEnvironmentBlock();
-                }
+                lpEnv = inheritEnv ? BuildInheritedEnvironmentBlock() : BuildScrubbedEnvironmentBlock();
 
                 bool useLowIntegrity = string.Equals(
                     Environment.GetEnvironmentVariable("AGY_GUARD_INTEGRITY"),
@@ -467,6 +492,20 @@ namespace AgyGuard
                 {
                     Marshal.FreeHGlobal(lpEnv);
                 }
+                if (parallelSemaphore != null)
+                {
+                    if (semaphoreOwned)
+                    {
+                        try
+                        {
+                            parallelSemaphore.Release();
+                        }
+                        catch (SemaphoreFullException)
+                        {
+                        }
+                    }
+                    parallelSemaphore.Dispose();
+                }
                 if (singleRunMutex != null)
                 {
                     if (mutexOwned)
@@ -482,6 +521,52 @@ namespace AgyGuard
                     singleRunMutex.Dispose();
                 }
             }
+        }
+
+        // Workspace key: first 16 hex chars of SHA-256 over the lower-cased full current directory
+        // (trailing separators trimmed). agyctl.workspace_key() computes the same value.
+        internal static string GetWorkspaceKey(string dir)
+        {
+            string full = Path.GetFullPath(dir);
+            if (full.Length > 3)
+            {
+                full = full.TrimEnd('\\', '/');
+            }
+            byte[] hash;
+            using (SHA256 sha = SHA256.Create())
+            {
+                hash = sha.ComputeHash(Encoding.UTF8.GetBytes(full.ToLowerInvariant()));
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 8; i++)
+            {
+                sb.Append(hash[i].ToString("x2"));
+            }
+            return sb.ToString();
+        }
+
+        private static string GetWorkspaceMutexName()
+        {
+            return WorkspaceMutexPrefix + GetWorkspaceKey(Environment.CurrentDirectory);
+        }
+
+        private static int GetMaxParallel()
+        {
+            string raw = Environment.GetEnvironmentVariable("AGY_GUARD_MAX_PARALLEL");
+            int parsed;
+            if (string.IsNullOrEmpty(raw) || !int.TryParse(raw.Trim(), out parsed))
+            {
+                return DefaultMaxParallel;
+            }
+            if (parsed < 1)
+            {
+                return 1;
+            }
+            if (parsed > MaxParallelCap)
+            {
+                return MaxParallelCap;
+            }
+            return parsed;
         }
 
         private static bool HasPrintToken(string[] args)
@@ -588,14 +673,33 @@ namespace AgyGuard
             }
 
             filtered["AGY_GUARD_ACTIVE"] = "1";
+            return ToEnvironmentBlock(filtered);
+        }
 
+        private static IntPtr BuildInheritedEnvironmentBlock()
+        {
+            SortedDictionary<string, string> all = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DictionaryEntry de in Environment.GetEnvironmentVariables())
+            {
+                string key = de.Key as string;
+                string val = de.Value as string;
+                if (!string.IsNullOrEmpty(key) && val != null)
+                {
+                    all[key] = val;
+                }
+            }
+            all["AGY_GUARD_ACTIVE"] = "1";
+            return ToEnvironmentBlock(all);
+        }
+
+        private static IntPtr ToEnvironmentBlock(SortedDictionary<string, string> vars)
+        {
             StringBuilder sb = new StringBuilder();
-            foreach (KeyValuePair<string, string> kv in filtered)
+            foreach (KeyValuePair<string, string> kv in vars)
             {
                 sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
             }
             sb.Append('\0');
-
             byte[] bytes = Encoding.Unicode.GetBytes(sb.ToString());
             IntPtr ptr = Marshal.AllocHGlobal(bytes.Length);
             Marshal.Copy(bytes, 0, ptr, bytes.Length);

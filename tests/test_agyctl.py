@@ -30,6 +30,7 @@ def collect_descendant_pids(node):
 
 
 class TestAgyCtl(unittest.TestCase):
+    """SIMULATED: agyctl process control against guard + fake_agy (no real agy)."""
     @classmethod
     def setUpClass(cls):
         test_guard.TestAgyGuard.setUpClass()
@@ -100,12 +101,16 @@ class TestAgyCtl(unittest.TestCase):
             json.dump(payload, fh)
         return path
 
-    def test_lock_stubs_return_not_implemented(self):
-        for cmd in ("lock-config", "check-lock", "unlock-instructions"):
-            res = self.run_ctl([cmd, REPO_ROOT])
-            self.assertEqual(res.returncode, 2, res.stderr)
-            data = json.loads(res.stdout)
-            self.assertEqual(data, {"error": "not implemented"})
+    def test_lock_commands_implemented_nothing_to_lock(self):
+        # Formerly stubs (iteration 11). An empty dir has nothing to lock: exit 2, no ACL change.
+        empty = os.path.join(TEST_STATE_ROOT, "empty-project")
+        os.makedirs(empty, exist_ok=True)
+        res = self.run_ctl(["lock-config", empty])
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("nothing to lock", json.loads(res.stdout)["error"])
+        res = self.run_ctl(["unlock-config", "--dry-run", empty])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["elevated_commands"], [])
 
     def test_procs_lists_guard_and_descendants(self):
         p, info = self.start_guard_sleep(60)
