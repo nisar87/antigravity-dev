@@ -58,7 +58,8 @@ atexit.register(rmtree, RUN_ROOT)
 def ctl_env(data_dir, settings=None, extra=None):
     env = os.environ.copy()
     for k in ("AGY_BIN", "AGY_MCP_MODEL", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR",
-              "AGYCTL_SETTINGS", "AGYCTL_ALLOW_POOLS", "AGY_GUARD_ENV_MODE", "AGYCTL_PROCS_JSON"):
+              "AGYCTL_SETTINGS", "AGYCTL_ALLOW_POOLS", "AGY_GUARD_ENV_MODE",
+              "AGYCTL_PROCS_JSON", "AGYCTL_SELF_PID"):
         env.pop(k, None)
     env["AGYCTL_DATA_DIR"] = data_dir
     env["AGYCTL_SETTINGS"] = settings or os.path.join(data_dir, "settings.json")

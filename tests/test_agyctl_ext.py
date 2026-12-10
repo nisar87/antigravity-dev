@@ -1153,15 +1153,29 @@ class SimulatedIteration21Tests(unittest.TestCase):
             time.sleep(0.02)
             self._run_hook({"source": "startup", "cwd": non_wf})
 
-            guard_env = dict(self.env, AGY_BIN=os.path.join(self.data, "bin", "agy-guard.exe"))
+            guard_env = dict(self.env, AGY_BIN=os.path.join(self.data, "bin", "agy-guard.exe"), AGYCTL_SELF_PID="44010")
             stale_procs = json.dumps([
                 {
-                    "pid": 44100,
+                    "pid": 44000,
                     "ppid": 1,
+                    "name": "claude.exe",
+                    "command_line": "claude.exe",
+                    "creation_date": "2020-01-01T00:00:00Z",
+                },
+                {
+                    "pid": 44010,
+                    "ppid": 44000,
+                    "name": "bash.exe",
+                    "command_line": "bash.exe -c python",
+                    "creation_date": "2020-01-01T00:00:01Z",
+                },
+                {
+                    "pid": 44100,
+                    "ppid": 44000,
                     "name": "python.exe",
                     "command_line": "python -m agy_mcp_server",
-                    "creation_date": "2020-01-01T00:00:00Z",
-                }
+                    "creation_date": "2020-01-01T00:00:02Z",
+                },
             ])
             env_stale = dict(guard_env, AGYCTL_PROCS_JSON=stale_procs)
             rc, ens, so, _ = H.run_ctl(["ensure"], env_stale)
@@ -1178,12 +1192,26 @@ class SimulatedIteration21Tests(unittest.TestCase):
 
             fresh_procs = json.dumps([
                 {
-                    "pid": 44101,
+                    "pid": 44000,
                     "ppid": 1,
+                    "name": "claude.exe",
+                    "command_line": "claude.exe",
+                    "creation_date": "2020-01-01T00:00:00Z",
+                },
+                {
+                    "pid": 44010,
+                    "ppid": 44000,
+                    "name": "bash.exe",
+                    "command_line": "bash.exe -c python",
+                    "creation_date": "2020-01-01T00:00:01Z",
+                },
+                {
+                    "pid": 44101,
+                    "ppid": 44000,
                     "name": "python.exe",
                     "command_line": "python -m agent-delegation agy",
                     "creation_date": "2099-01-01T00:00:00Z",
-                }
+                },
             ])
             env_fresh = dict(guard_env, AGYCTL_PROCS_JSON=fresh_procs)
             rc, ens_ok, so, _ = H.run_ctl(["ensure"], env_fresh)
@@ -1309,6 +1337,145 @@ class SimulatedIteration21Tests(unittest.TestCase):
             except SystemExit as exc:
                 self.fail(f"{fname}: `CTL {cmd_str}` failed argparse validation (exit {exc.code})")
             self.assertEqual(unknown, [], f"{fname}: `CTL {cmd_str}` had unknown args: {unknown}")
+
+
+class SimulatedIteration22Tests(unittest.TestCase):
+    """SIMULATED: Iteration 22 tests for session-scoped MCP age check and restart_loop guard."""
+
+    def setUp(self):
+        self.data = H.new_dir("it22_data")
+        self.settings = os.path.join(self.data, "settings.json")
+        self.env = H.ctl_env(self.data, self.settings)
+        self.env["AGYCTL_FAKE_REG_JSON"] = os.path.join(self.data, "fake_reg.json")
+        with open(self.env["AGYCTL_FAKE_REG_JSON"], "w", encoding="utf-8") as fh:
+            json.dump({"hkcu": {}, "hklm": {}}, fh)
+        self.non_wf = H.new_dir("it22_nonwf")
+        rc, _, so, se = H.run_ctl(["setup"], self.env)
+        self.assertEqual(rc, 0, (so, se))
+        with open(self.settings, "r", encoding="utf-8") as fh:
+            s = json.load(fh)
+        s["extraKnownMarketplaces"] = {
+            "agent-delegation-mcp": {"source": {"source": "github", "repo": "artcar12/agent-delegation-mcp"}}
+        }
+        with open(self.settings, "w", encoding="utf-8") as fh:
+            json.dump(s, fh)
+        import time
+        time.sleep(0.02)
+        self._run_hook({"source": "startup", "cwd": self.non_wf})
+        self.guard_env = dict(self.env, AGY_BIN=os.path.join(self.data, "bin", "agy-guard.exe"))
+
+    def tearDown(self):
+        H.rmtree(self.data)
+        H.rmtree(self.non_wf)
+
+    def _run_hook(self, payload):
+        return subprocess.run(
+            [sys.executable, "-B", H.AGYCTL, "hook-session-start"],
+            input=json.dumps(payload),
+            env=self.env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+
+    def test_it22_foreign_session_older_mcp_ignored(self):
+        procs = json.dumps([
+            {"pid": 50000, "ppid": 1, "name": "claude.exe", "command_line": "claude.exe", "creation_date": "2020-01-01T00:00:00Z"},
+            {"pid": 50001, "ppid": 50000, "name": "python.exe", "command_line": "python.exe agyctl.py ensure", "creation_date": "2020-01-01T00:00:01Z"},
+            {"pid": 60000, "ppid": 1, "name": "node.exe", "command_line": "node.exe C:\\app\\claude\\cli.js", "creation_date": "2020-01-01T00:00:00Z"},
+            {"pid": 60001, "ppid": 60000, "name": "uv.exe", "command_line": "uv.exe run agy_mcp_server.py", "creation_date": "2020-01-01T00:00:01Z"},
+        ])
+        env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
+        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(ens["actions"], ["none"], so)
+        rc, pf, so, _ = H.run_ctl(["preflight"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(pf["stale_mcp_servers"], [])
+
+    def test_it22_this_session_older_server_restart_claude(self):
+        procs = json.dumps([
+            {"pid": 50000, "ppid": 1, "name": "claude.exe", "command_line": "claude.exe", "creation_date": "2020-01-01T00:00:00Z"},
+            {"pid": 50001, "ppid": 50000, "name": "python.exe", "command_line": "python.exe agyctl.py ensure", "creation_date": "2020-01-01T00:00:01Z"},
+            {"pid": 50002, "ppid": 50000, "name": "python.exe", "command_line": "python.exe -m agy_mcp_server", "creation_date": "2020-01-01T00:00:02Z"},
+        ])
+        env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
+        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(ens["actions"], ["restart_claude"], so)
+        self.assertEqual(ens["details"].get("restart_reason"), "MCP server started before setup")
+        self.assertEqual(len(ens["details"].get("stale_mcp_servers", [])), 1)
+        self.assertEqual(ens["details"]["stale_mcp_servers"][0]["pid"], 50002)
+
+    def test_it22_this_session_newer_server_none(self):
+        procs = json.dumps([
+            {"pid": 50000, "ppid": 1, "name": "node.exe", "command_line": "node.exe C:\\app\\claude\\cli.js", "creation_date": "2020-01-01T00:00:00Z"},
+            {"pid": 50001, "ppid": 50000, "name": "python.exe", "command_line": "python.exe agyctl.py ensure", "creation_date": "2020-01-01T00:00:01Z"},
+            {"pid": 50002, "ppid": 50000, "name": "uvx.exe", "command_line": "uvx.exe agent-delegation agy", "creation_date": "2099-01-01T00:00:00Z"},
+        ])
+        env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
+        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(ens["actions"], ["none"], so)
+
+    def test_it22_no_claude_ancestor_skipped(self):
+        procs = json.dumps([
+            {"pid": 1, "ppid": 0, "name": "explorer.exe", "command_line": "explorer.exe", "creation_date": "2020-01-01T00:00:00Z"},
+            {"pid": 50001, "ppid": 1, "name": "python.exe", "command_line": "python.exe agyctl.py ensure", "creation_date": "2020-01-01T00:00:01Z"},
+            {"pid": 60001, "ppid": 1, "name": "python.exe", "command_line": "python.exe -m agy_mcp_server", "creation_date": "2020-01-01T00:00:02Z"},
+        ])
+        env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
+        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(ens["actions"], ["none"], so)
+        self.assertEqual(ens["details"].get("mcp_age_check"), "skipped", so)
+        rc, pf, so, _ = H.run_ctl(["preflight"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(pf["stale_mcp_servers"], [])
+        self.assertEqual(pf.get("mcp_age_check"), "skipped", so)
+
+    def test_it22_bash_matching_text_ignored(self):
+        procs = json.dumps([
+            {"pid": 50000, "ppid": 1, "name": "claude.exe", "command_line": "claude.exe", "creation_date": "2020-01-01T00:00:00Z"},
+            {"pid": 50001, "ppid": 50000, "name": "python.exe", "command_line": "python.exe agyctl.py ensure", "creation_date": "2020-01-01T00:00:01Z"},
+            {"pid": 50002, "ppid": 50000, "name": "bash.exe", "command_line": "bash.exe -c 'echo agy_mcp_server.py agent-delegation agy'", "creation_date": "2020-01-01T00:00:02Z"},
+            {"pid": 50003, "ppid": 50000, "name": "cmd.exe", "command_line": "cmd.exe /c echo agy_mcp_server.py", "creation_date": "2020-01-01T00:00:03Z"},
+            {"pid": 50004, "ppid": 50000, "name": "pwsh.exe", "command_line": "pwsh.exe -Command agy_mcp_server.py", "creation_date": "2020-01-01T00:00:04Z"},
+        ])
+        env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
+        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(ens["actions"], ["none"], so)
+
+    def test_it22_restart_loop_not_triggered_by_foreign_servers(self):
+        import time
+        s1_procs = json.dumps([
+            {"pid": 50000, "ppid": 1, "name": "claude.exe", "command_line": "claude.exe", "creation_date": "2020-01-01T00:00:00Z"},
+            {"pid": 50001, "ppid": 50000, "name": "python.exe", "command_line": "python.exe agyctl.py ensure", "creation_date": "2020-01-01T00:00:01Z"},
+            {"pid": 50002, "ppid": 50000, "name": "python.exe", "command_line": "python.exe -m agy_mcp_server", "creation_date": "2020-01-01T00:00:02Z"},
+        ])
+        env1 = dict(self.guard_env, AGYCTL_PROCS_JSON=s1_procs, AGYCTL_SELF_PID="50001")
+        rc, ens1, so, _ = H.run_ctl(["ensure"], env1)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(ens1["actions"], ["restart_claude"], so)
+
+        # Simulate restart: SessionStart hook advances session_start_utc > setup_utc.
+        # Foreign server PID 50002 still exists under old session 50000, while new session is 70000.
+        time.sleep(0.02)
+        self._run_hook({"source": "startup", "cwd": self.non_wf})
+        s2_procs = json.dumps([
+            {"pid": 50000, "ppid": 1, "name": "claude.exe", "command_line": "claude.exe", "creation_date": "2020-01-01T00:00:00Z"},
+            {"pid": 50002, "ppid": 50000, "name": "python.exe", "command_line": "python.exe -m agy_mcp_server", "creation_date": "2020-01-01T00:00:02Z"},
+            {"pid": 70000, "ppid": 1, "name": "claude.exe", "command_line": "claude.exe", "creation_date": "2099-01-01T00:00:00Z"},
+            {"pid": 70001, "ppid": 70000, "name": "python.exe", "command_line": "python.exe agyctl.py ensure", "creation_date": "2099-01-01T00:00:01Z"},
+            {"pid": 70002, "ppid": 70000, "name": "uv.exe", "command_line": "uv.exe run agy_mcp_server.py", "creation_date": "2099-01-01T00:00:02Z"},
+        ])
+        env2 = dict(self.guard_env, AGYCTL_PROCS_JSON=s2_procs, AGYCTL_SELF_PID="70001")
+        rc, ens2, so, _ = H.run_ctl(["ensure"], env2)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(ens2["actions"], ["none"], so)
 
 
 if __name__ == "__main__":

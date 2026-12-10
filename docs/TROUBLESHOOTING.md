@@ -27,11 +27,12 @@ Symptom -> cause -> fix reference for `antigravity-dev` on Windows 10/11.
   ```
 
 ### 4. Restart asked again (`restart_loop` or repeated `restart_claude`)
-- **Cause:** An environment variable in `HKCU\Environment`, `HKLM\...\Environment`, or the parent terminal process is overriding `settings.json`.
+- **Cause:** An environment variable in `HKCU\Environment`, `HKLM\...\Environment`, or the parent terminal process is overriding `settings.json`, or the current Claude Code session's `agent-delegation` MCP server started before `setup`. (The MCP server age check inspects only descendants of the current Claude Code process and ignores other Claude Code sessions; if no Claude ancestor is found, `ensure` reports `mcp_age_check: "skipped"` and `verify-run` acts as the hard backstop.)
 - **Fix:** Check the source reported by `agyctl ensure`:
   - **`consent_update_user_env` (HKCU override):** approve updating `HKCU\Environment` via `agyctl set-user-env --yes` (previous values are saved for `uninstall`).
   - **`blocked_machine_env` (HKLM override):** an administrator must update or remove the machine-level variable in System Environment Variables.
   - **`env_override_parent` (parent process env):** close the terminal and start Claude Code from a fresh terminal window.
+  - **`stale_mcp_servers` (current session MCP server older than setup):** restart Claude Code and run `/antigravity-dev:antigravity-dev resume`. Do not close other Claude Code windows or kill external PIDs.
 
 ### 5. Quota stop (exit `8`) with reset time
 - **Cause:** `agyctl quota-gate` detected a 429 block or remaining weekly/5h quota below the **15% reserve** (`0.15`).

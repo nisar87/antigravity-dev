@@ -105,10 +105,34 @@ def is_agy_guard(proc):
 
 def is_agy_mcp_server(proc):
     name = (proc.get("name") or "").lower()
-    if name in ("agy.exe", "agy-guard.exe"):
+    base = os.path.splitext(name)[0]
+    if not (base in ("uv", "uvx", "python", "pythonw") or base.startswith("python3")):
         return False
     cmd = (proc.get("command_line") or "").lower()
     return ("agy_mcp_server" in cmd) or ("agent-delegation" in cmd and "agy" in cmd)
+
+
+def is_claude_code_process(proc):
+    if is_agy_mcp_server(proc):
+        return False
+    name = (proc.get("name") or "").lower()
+    base = os.path.splitext(name)[0]
+    cmd = (proc.get("command_line") or "").lower()
+    if base == "claude":
+        return True
+    if base in ("node", "bun") and "claude" in cmd:
+        return not any(tok in cmd for tok in ("mcp-server", "mcp_server", "mcp serve", "agy_mcp_server"))
+    return False
+
+
+def _self_pid():
+    raw = os.environ.get("AGYCTL_SELF_PID", "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    return os.getpid()
 
 
 def is_target_root(proc):
@@ -307,7 +331,9 @@ def cmd_preflight(args):
     sp_data = read_json(sp, {}) or {}
     sp_env = (sp_data.get("env") or {}) if isinstance(sp_data, dict) else {}
     has_managed = any(k in sp_env for k in MANAGED_ENV_KEYS)
-    stale_mcp = find_stale_mcp_servers(args, procs=procs, sp=sp, has_managed_keys=has_managed)
+    stale_mcp, mcp_age_status = find_stale_mcp_servers(
+        args, procs=procs, sp=sp, has_managed_keys=has_managed, return_status=True
+    )
     ok = (not guards) and (not plugin_agy) and (not live_records) and (not stale_mcp)
     out_obj = {
         "ok": ok,
@@ -317,6 +343,8 @@ def cmd_preflight(args):
         "stale_run_records": stale_records,
         "stale_mcp_servers": stale_mcp,
     }
+    if mcp_age_status == "skipped":
+        out_obj["mcp_age_check"] = "skipped"
     if stale_mcp:
         out_obj["action"] = "restart_claude"
         out_obj["restart_reason"] = "MCP server started before setup"
@@ -757,18 +785,42 @@ def _setup_ref_timestamp(args, sp=None, has_managed_keys=False):
     return None
 
 
-def find_stale_mcp_servers(args, procs=None, sp=None, has_managed_keys=False):
+def _find_claude_ancestor_pid(by_pid, start_pid):
+    cur = start_pid
+    seen = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        proc = by_pid.get(cur)
+        if not proc:
+            return None
+        if is_claude_code_process(proc):
+            return cur
+        ppid = proc.get("ppid")
+        if not ppid or ppid == cur:
+            return None
+        cur = ppid
+    return None
+
+
+def find_stale_mcp_servers(args, procs=None, sp=None, has_managed_keys=False, return_status=False):
     ref_ts = _setup_ref_timestamp(args, sp=sp, has_managed_keys=has_managed_keys)
     if ref_ts is None:
-        return []
+        return ([], "not_applicable") if return_status else []
     if procs is None:
         try:
             procs = list_processes()
         except Exception:
-            return []
+            return ([], "skipped") if return_status else []
+    by_pid, children_by_ppid = build_process_index(procs)
+    claude_pid = _find_claude_ancestor_pid(by_pid, _self_pid())
+    if claude_pid is None:
+        return ([], "skipped") if return_status else []
+    tree = build_descendant_tree(claude_pid, by_pid, children_by_ppid)
+    desc_pids = flatten_tree_pids(tree)
     stale = []
-    for p in procs:
-        if not is_agy_mcp_server(p):
+    for dpid in desc_pids:
+        p = by_pid.get(dpid)
+        if not p or not is_agy_mcp_server(p):
             continue
         cts = p.get("creation_ts")
         if cts is not None and cts < ref_ts:
@@ -778,7 +830,7 @@ def find_stale_mcp_servers(args, procs=None, sp=None, has_managed_keys=False):
                 "creation_date": p["creation_date"],
                 "command_line": redact_home(p["command_line"]),
             })
-    return stale
+    return (stale, "ok") if return_status else stale
 
 
 def cmd_verify_run(args):
@@ -2465,7 +2517,11 @@ def cmd_ensure(args):
         and setup_ts > session_start_ts
     )
     has_managed_keys = bool(c["settings"]["agy_bin_is_guard"] or any(c["settings"]["managed_keys_present"].values()))
-    stale_mcp = find_stale_mcp_servers(args, sp=settings_path(args), has_managed_keys=has_managed_keys)
+    stale_mcp, mcp_age_status = find_stale_mcp_servers(
+        args, sp=settings_path(args), has_managed_keys=has_managed_keys, return_status=True
+    )
+    if mcp_age_status == "skipped":
+        details["mcp_age_check"] = "skipped"
     restart_reason = None
     if not missing and not setup_needed and not env_blocked:
         if stale_mcp:
@@ -2486,7 +2542,13 @@ def cmd_ensure(args):
         }
         snap_hash = hashlib.sha256(json.dumps(env_snap, sort_keys=True).encode("utf-8")).hexdigest()
         prev_lr = read_json(lr_path)
-        if prev_lr and prev_lr.get("reason") == reason and prev_lr.get("env_snapshot_hash") == snap_hash:
+        cross_session_mcp_only = (
+            reason == "MCP server started before setup"
+            and session_start_ts is not None
+            and setup_ts is not None
+            and session_start_ts > setup_ts
+        )
+        if prev_lr and prev_lr.get("reason") == reason and prev_lr.get("env_snapshot_hash") == snap_hash and not cross_session_mcp_only:
             diffs = []
             for k in MANAGED_ENV_KEYS:
                 dval = desired.get(k)
