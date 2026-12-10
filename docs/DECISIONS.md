@@ -5,7 +5,7 @@ D1-D6 are from the supervisor handoff (`HANDOFF-2026-12-10.md`), restated briefl
 | ID | Decision | Status / note |
 | --- | --- | --- |
 | D1 | Package as plugin `antigravity-dev` in a local marketplace; `plugin.json` dependency `agent-delegation@agent-delegation-mcp` + `allowCrossMarketplaceDependenciesOn` | Implemented. Clean-config test: dependency installs only when the `agent-delegation-mcp` marketplace is added (README adds it) |
-| D2 | Deterministic stdlib scripts (agyctl) for setup/doctor/detect/state; guard copied to the plugin data dir; five managed env keys with backup, manifest, reversible uninstall | Implemented |
+| D2 | Deterministic stdlib scripts (agyctl) for setup/doctor/detect/state; guard copied to the plugin data dir; six managed env keys (including `AGY_GUARD_FORCE_JSON=1`) with backup, manifest, reversible uninstall | Implemented |
 | D3 | No enforceable isolation on this machine without account/VM/container; unattended operation disabled | Kept; mode "supervised" |
 | D4 | Enforced controls: env scrub, Job Object, per-workspace mutex + parallel semaphore, optional ACL lock | Implemented |
 | D5 | Claude writes workflow records only through agyctl | Implemented (skill rules + allowed-tools without Edit/Write) |
@@ -21,3 +21,6 @@ D1-D6 are from the supervisor handoff (`HANDOFF-2026-12-10.md`), restated briefl
 | D15 | Mock backend is run through the real guard (`AGY_GUARD_REAL_AGY=python.exe`, `AGY_GUARD_TARGET_PREFIX="<mock_agy.py>"`), so SIMULATED tests exercise the real launcher | Implemented |
 | D16 | `bin/` kept as specified although `claude plugin validate` warns that claude.ai refuses plugins with files in `bin/` (Claude Code loads it). Moving to `scripts/` is a one-line change if publishing to claude.ai is wanted | Open question for the supervisor |
 | D17 | The legacy workflow-kit (supervisor CLAUDE.md + deny-list settings) is kept under `docs/legacy-workflow-kit/` for reference, not distributed: the plugin never writes a project's CLAUDE.md or `.claude/` | Implemented |
+| D18 | Structured agy results (`AGY_GUARD_FORCE_JSON=1`, `agyctl run-result --from-run`, token tracking in `state.json` + `model-stats.json`, `quota` and `needs_permission` outcomes excluded from model failure learning). Reimplemented (no copied code) from ideas in **vibecode** (MIT) and **claude-orchestrator** (MIT) | Implemented (`docs/evidence/agy-json-probe.json`) |
+| D19 | Masked-failure lint in `agyctl test` (exit 9 with fix text on pipes into `tail`/`head`/`grep`/`findstr`/`Select-Object` or trailing `\|\| true` / `; exit 0`, unless `--allow-pipe`). Reimplemented (no copied code) from idea in **pragmatic-orchestration** (MIT) | Implemented |
+| D20 | Compaction capsule (`PreCompact` hook + `SessionStart` `compact` matcher running `agyctl hook-pre-compact`, printing `<= 20` lines inside a workflow project, exit 0 on any error). Reimplemented (no copied code) from ideas in **claude-orchestrator** (MIT) and **pragmatic-orchestration** (MIT) | Implemented |

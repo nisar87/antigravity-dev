@@ -3,9 +3,11 @@
 All throwaway state lives under %LOCALAPPDATA%\\antigravity-dev-test\\ .
 """
 
+import atexit
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -17,23 +19,44 @@ AGYCTL = os.path.join(PLUGIN_ROOT, "bin", "agyctl.py")
 GUARD = os.path.join(PLUGIN_ROOT, "bin", "agy-guard.exe")
 MOCK = os.path.join(PLUGIN_ROOT, "bin", "mock_agy.py")
 TEST_ROOT = os.path.join(os.environ["LOCALAPPDATA"], "antigravity-dev-test")
+RUN_ROOT = os.path.join(TEST_ROOT, "run-{}".format(uuid.uuid4().hex[:8]))
 LOCK_FIXTURE = os.path.join(TEST_ROOT, "locked-fixture")
 
 
+def _on_rm_error(fn, path, _exc_info):
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        fn(path)
+    except OSError:
+        pass
+
+
 def new_dir(prefix):
-    d = os.path.join(TEST_ROOT, "{}-{}".format(prefix, uuid.uuid4().hex[:8]))
+    os.makedirs(RUN_ROOT, exist_ok=True)
+    d = os.path.join(RUN_ROOT, "{}-{}".format(prefix, uuid.uuid4().hex[:8]))
     os.makedirs(d)
     return d
 
 
 def rmtree(path):
-    shutil.rmtree(path, ignore_errors=True)
+    if not path or not os.path.exists(path):
+        return
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_on_rm_error)
+        else:
+            shutil.rmtree(path, onerror=_on_rm_error)
+    except OSError:
+        pass
+
+
+atexit.register(rmtree, RUN_ROOT)
 
 
 def ctl_env(data_dir, settings=None, extra=None):
     env = os.environ.copy()
-    for k in ("AGY_BIN", "AGY_MCP_MODEL", "CLAUDE_PLUGIN_DATA", "AGYCTL_SETTINGS", "AGYCTL_ALLOW_POOLS",
-              "AGY_GUARD_ENV_MODE"):
+    for k in ("AGY_BIN", "AGY_MCP_MODEL", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR",
+              "AGYCTL_SETTINGS", "AGYCTL_ALLOW_POOLS", "AGY_GUARD_ENV_MODE", "AGYCTL_PROCS_JSON"):
         env.pop(k, None)
     env["AGYCTL_DATA_DIR"] = data_dir
     env["AGYCTL_SETTINGS"] = settings or os.path.join(data_dir, "settings.json")
@@ -98,7 +121,7 @@ def guard_env(data_dir, extra=None):
     env["AGY_GUARD_TARGET_PREFIX"] = '"{}"'.format(MOCK)
     env["AGY_GUARD_STATE_DIR"] = os.path.join(data_dir, "guard-runs")
     for k in ("AGY_GUARD_ENV_ALLOW", "AGY_GUARD_ENV_MODE", "AGY_GUARD_MAX_SECONDS", "AGY_GUARD_INTEGRITY",
-              "AGY_GUARD_MAX_PARALLEL"):
+              "AGY_GUARD_MAX_PARALLEL", "AGY_GUARD_FORCE_JSON"):
         env.pop(k, None)
     if extra:
         env.update(extra)

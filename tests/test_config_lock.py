@@ -1,4 +1,4 @@
-"""SIMULATED (no agy, no Claude): opt-in config lock with real NTFS ACLs on ONE fixed fixture,
+r"""SIMULATED (no agy, no Claude): opt-in config lock with real NTFS ACLs on ONE fixed fixture,
 %LOCALAPPDATA%\antigravity-dev-test\locked-fixture, reused across runs. The fixture cannot be removed
 without elevation; it is a documented leftover (cleanup command: see docs/SECURITY.md)."""
 
@@ -15,8 +15,7 @@ class SimulatedConfigLockTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.data = os.path.join(H.TEST_ROOT, "lock-data")
-        os.makedirs(cls.data, exist_ok=True)
+        cls.data = H.new_dir("lock-data")
         cls.env = H.ctl_env(cls.data)
         f = H.LOCK_FIXTURE
         os.makedirs(os.path.join(f, ".claude"), exist_ok=True)
@@ -28,9 +27,15 @@ class SimulatedConfigLockTests(unittest.TestCase):
         if not os.path.isfile(os.path.join(f, ".agent-runs", "antigravity-dev", "state.json")):
             H.run_ctl(["init-project", f], cls.env)
         rc, d, so, se = H.run_ctl(["check-lock", f], cls.env)
-        if rc != 0:
+        if rc == 0:
+            assert d["locked"], so
+        else:
             rc, d, so, se = H.run_ctl(["lock-config", f], cls.env)
             assert rc == 0, so + se
+
+    @classmethod
+    def tearDownClass(cls):
+        H.rmtree(cls.data)
 
     def test_locked_state_reported(self):
         rc, d, so, _ = H.run_ctl(["check-lock", H.LOCK_FIXTURE], self.env)
@@ -61,7 +66,7 @@ class SimulatedConfigLockTests(unittest.TestCase):
         # Known, documented gaps (parent folder grants delete-child): reported, not hidden.
         self.assertIn(probe["rename .claude via parent"].split()[0], ("POSSIBLE", "BLOCKED"))
         self.assertIn(probe["delete CLAUDE.md"].split()[0], ("POSSIBLE", "BLOCKED"))
-        with open(os.path.join(H.REPO_ROOT, "docs", "evidence", "lock-probe-latest.json"), "w") as fh:
+        with open(os.path.join(self.data, "lock-probe-latest.json"), "w") as fh:
             json.dump(probe, fh, indent=2)
         # The probe recreated CLAUDE.md without the lock if deletion was possible: audit-pack must flag it.
         if probe["delete CLAUDE.md"] == "POSSIBLE":

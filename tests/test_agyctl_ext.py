@@ -49,11 +49,12 @@ class SimulatedSetupTests(unittest.TestCase):
         self.assertEqual(s["env"]["MCP_TIMEOUT"], "60000")
         self.assertEqual(s["env"]["AGENT_MCP_QUOTA_CHECK_TIMEOUT"], "20")
         self.assertEqual(s["env"]["AGY_MCP_FATAL_PATTERNS"], "resource_exhausted,individual quota reached")
+        self.assertEqual(s["env"]["AGY_GUARD_FORCE_JSON"], "1")
         self.assertEqual(s["env"]["AGY_MCP_MODEL"], "gemini-4-hydrogen-high")
         self.assertEqual(s["env"]["AGY_BIN"], os.path.join(self.data, "bin", "agy-guard.exe"))
         self.assertTrue(os.path.isfile(s["env"]["AGY_BIN"]))
         self.assertEqual(set(s["env"]) - {"OTHER"}, {"AGY_BIN", "AGY_MCP_MODEL", "AGENT_MCP_QUOTA_CHECK_TIMEOUT",
-                                                    "MCP_TIMEOUT", "AGY_MCP_FATAL_PATTERNS"})
+                                                    "MCP_TIMEOUT", "AGY_MCP_FATAL_PATTERNS", "AGY_GUARD_FORCE_JSON"})
         before = open(self.settings, "rb").read()
         rc, d, so, _ = H.run_ctl(["setup"], self.env)
         self.assertEqual(rc, 0)
@@ -544,6 +545,159 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
             calls = [json.loads(line) for line in fh]
         self.assertEqual(calls, [["plugin", "marketplace", "add", "artcar12/agent-delegation-mcp"]])
 
+    def test_masked_failure_lint_refuses_each_pattern_and_allows_with_flag(self):
+        H.run_ctl(["init-project", self.proj], self.env)
+        bad_cmds = [
+            "python -m unittest | tail -n 5",
+            "python -m unittest | head -n 5",
+            "python -m unittest | grep OK",
+            "python -m unittest | findstr OK",
+            "python -m unittest | Select-Object -Last 5",
+            "python -m unittest || true",
+            "python -m unittest; exit 0",
+        ]
+        for cmd in bad_cmds:
+            rc, d, so, _ = H.run_ctl(["test", self.proj, "--cmd", cmd], self.env)
+            self.assertEqual(rc, 9, (cmd, so))
+            self.assertFalse(d["ok"])
+            self.assertIn("fix", d)
+        rc, d, so, _ = H.run_ctl(["test", self.proj, "--cmd", "python -c \"print('ok')\" | findstr ok", "--allow-pipe"],
+                                 self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertTrue(d["ok"])
+
+    def test_compaction_capsule_pre_compact_and_session_start(self):
+        # Outside a workflow project -> silent, exit 0
+        outside = H.new_dir("outside-compact")
+        try:
+            p_out = subprocess.run([sys.executable, "-B", H.AGYCTL, "hook-pre-compact"], cwd=outside,
+                                   env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(p_out.returncode, 0)
+            self.assertEqual(p_out.stdout.strip(), "")
+        finally:
+            H.rmtree(outside)
+
+        # Inside a workflow project -> <= 20 lines with required fields
+        H.run_ctl(["init-project", self.proj], self.env)
+        H.run_ctl(["state", self.proj, "--iteration", "3", "--req", "R1", "--text", "Add feature"], self.env)
+        H.run_ctl(["finding", self.proj, "--id", "F1", "--req", "R1", "--text", "Missing edge case"], self.env)
+        p_in = subprocess.run([sys.executable, "-B", H.AGYCTL, "hook-pre-compact"], cwd=self.proj,
+                              env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(p_in.returncode, 0)
+        lines = [l for l in p_in.stdout.splitlines() if l.strip()]
+        self.assertLessEqual(len(lines), 20, lines)
+        joined = p_in.stdout
+        self.assertIn("Iteration: 3", joined)
+        self.assertIn("Last verified commit:", joined)
+        self.assertIn("Quota blocks:", joined)
+        self.assertIn("F1", joined)
+        self.assertIn("R1 [OPEN]", joined)
+        self.assertIn("Next:", joined)
+
+        # SessionStart with source=compact prints the same capsule
+        p_ss = subprocess.run([sys.executable, "-B", H.AGYCTL, "hook-session-start"], cwd=self.proj,
+                              env=self.env, capture_output=True, text=True,
+                              input=json.dumps({"cwd": self.proj, "source": "compact"}))
+        self.assertEqual(p_ss.returncode, 0)
+        self.assertEqual(p_ss.stdout, p_in.stdout)
+
+        # Malformed stdin exits 0
+        p_bad = subprocess.run([sys.executable, "-B", H.AGYCTL, "hook-pre-compact"], cwd=self.proj,
+                               env=self.env, capture_output=True, text=True, input="{bad json")
+        self.assertEqual(p_bad.returncode, 0)
+
+        # hooks.json has PreCompact and SessionStart compact matcher
+        with open(os.path.join(H.PLUGIN_ROOT, "hooks", "hooks.json"), encoding="utf-8") as fh:
+            hooks = json.load(fh)
+        self.assertIn("PreCompact", hooks["hooks"])
+        self.assertIn("hook-pre-compact", hooks["hooks"]["PreCompact"][0]["hooks"][0]["command"])
+        ss_matchers = {m["matcher"]: m["hooks"][0]["command"] for m in hooks["hooks"]["SessionStart"]}
+        self.assertIn("compact", ss_matchers)
+        self.assertIn("hook-pre-compact", ss_matchers["compact"])
+
+    def test_preflight_injectable_procs_json(self):
+        empty_p = os.path.join(self.data, "procs-empty.json")
+        with open(empty_p, "w", encoding="utf-8") as fh:
+            json.dump([], fh)
+        rc, d, so, _ = H.run_ctl(["preflight"], dict(self.env, AGYCTL_PROCS_JSON=empty_p))
+        self.assertEqual(rc, 0, so)
+        self.assertTrue(d["ok"])
+
+        busy_p = os.path.join(self.data, "procs-busy.json")
+        with open(busy_p, "w", encoding="utf-8") as fh:
+            json.dump([{"pid": 99999, "ppid": 1, "name": "agy.exe",
+                        "command_line": "agy.exe --dangerously-skip-permissions --print hi"}], fh)
+        rc, d, so, _ = H.run_ctl(["preflight"], dict(self.env, AGYCTL_PROCS_JSON=busy_p))
+        self.assertEqual(rc, 3, so)
+        self.assertFalse(d["ok"])
+        self.assertEqual(len(d["plugin_agy"]), 1)
+
+    def test_guard_force_json_and_run_result_tokens_and_outcomes(self):
+        H.run_ctl(["init-project", self.proj], self.env)
+        H.run_ctl(["state", self.proj, "--iteration", "1", "--req", "R1", "--text", "Do X"], self.env)
+        H.set_scenario(self.proj, {"runs": [
+            [{"stdout": "done 1", "usage": {"input_tokens": 200, "output_tokens": 50, "thinking_tokens": 10, "total_tokens": 250}}],
+            [{"denied_actions": [{"tool": "Bash", "reason": "needs approval"}], "exit": 0}],
+            [{"quota_429": True}],
+        ]})
+
+        # Run 1: guard with AGY_GUARD_FORCE_JSON=1 appends --output-format json
+        p1, rec1 = H.start_dispatch(self.proj, self.data, "run-json-ok",
+                                    extra_env={"AGY_GUARD_FORCE_JSON": "1"})
+        rc1 = p1.wait(timeout=30)
+        H.finish_record(self.data, rec1, rc1)
+        self.assertEqual(rc1, 0)
+        rc, rr1, so, _ = H.run_ctl(["run-result", "--from-run", "run-json-ok", "--project-dir", self.proj,
+                                    "--iteration", "1", "--category", "bugfix"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(rr1["outcome"], "pass")
+        self.assertEqual(rr1["usage"]["total_tokens"], 250)
+        self.assertTrue(rr1["counts_against_model_learning"])
+        log = H.read_mock_log(self.proj)
+        self.assertEqual(log[0]["output_format"], "json")
+
+        # Verify state.json + model-stats.json recorded tokens
+        with open(os.path.join(self.proj, ".agent-runs", "antigravity-dev", "state.json"), encoding="utf-8") as fh:
+            st = json.load(fh)
+        self.assertEqual(st["tokens_by_iteration"]["1"]["total_tokens"], 250)
+        with open(os.path.join(self.data, "model-stats.json"), encoding="utf-8") as fh:
+            ms = json.load(fh)
+        ent = ms["by_model_category"]["gemini-4-hydrogen-high::bugfix"]
+        self.assertEqual(ent["tokens"]["total_tokens"], 250)
+
+        # Run 2: denied_actions -> needs_permission, does not count against model learning
+        p2, rec2 = H.start_dispatch(self.proj, self.data, "run-json-perm",
+                                    extra_env={"AGY_GUARD_FORCE_JSON": "1"})
+        rc2 = p2.wait(timeout=30)
+        H.finish_record(self.data, rec2, rc2)
+        rc, rr2, so, _ = H.run_ctl(["run-result", "--from-run", "run-json-perm"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(rr2["outcome"], "needs_permission")
+        self.assertFalse(rr2["counts_against_model_learning"])
+        rc, out2, so, _ = H.run_ctl(["outcome", self.proj, "--iteration", "1", "--model", "gemini-4-hydrogen-high",
+                                     "--category", "bugfix", "--result", "needs_permission"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertFalse(out2["counts_against_model_learning"])
+        self.assertEqual(out2["stats"]["fails"], 0)
+        self.assertEqual(out2["stats"]["runs"], 0)
+
+        # Run 3: exit 3 + AGY_ERROR RESOURCE_EXHAUSTED -> quota, does not count against model learning
+        p3, rec3 = H.start_dispatch(self.proj, self.data, "run-json-quota",
+                                    extra_env={"AGY_GUARD_FORCE_JSON": "1"})
+        rc3 = p3.wait(timeout=30)
+        H.finish_record(self.data, rec3, rc3)
+        self.assertEqual(rc3, 3)
+        rc, rr3, so, _ = H.run_ctl(["run-result", "--from-run", "run-json-quota"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(rr3["outcome"], "quota")
+        self.assertFalse(rr3["counts_against_model_learning"])
+        rc, out3, so, _ = H.run_ctl(["outcome", self.proj, "--iteration", "1", "--model", "gemini-4-hydrogen-high",
+                                     "--category", "bugfix", "--result", "quota"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertFalse(out3["counts_against_model_learning"])
+        self.assertEqual(out3["stats"]["fails"], 0)
+        self.assertEqual(out3["stats"]["runs"], 0)
+
 
 class RealAgyReadOnlyTests(unittest.TestCase):
     """REAL: read-only agyctl usage and models --select against the real agy CLI (no dispatch)."""
@@ -566,6 +720,32 @@ class RealAgyReadOnlyTests(unittest.TestCase):
                                   self.env, timeout=60)
         self.assertEqual(rc, 0, (so, se))
         self.assertEqual(d["model"], "gemini-4-hydrogen-medium")
+
+    def test_real_probe_json_parsed_by_run_result(self):
+        probe_path = os.path.join(H.REPO_ROOT, "docs", "evidence", "agy-json-probe.json")
+        self.assertTrue(os.path.isfile(probe_path), "missing real probe evidence: " + probe_path)
+        runs_dir = os.path.join(self.data, "runs")
+        os.makedirs(runs_dir, exist_ok=True)
+        H.write_record(runs_dir, {
+            "schema": 1,
+            "run_id": "real-json-probe",
+            "cli": "agy",
+            "pid": 0,
+            "cwd": self.data,
+            "model": "gemini-4-hydrogen-low",
+            "stdout_path": probe_path,
+            "stderr_path": os.path.join(runs_dir, "real-json-probe.err"),
+            "state": "finished",
+            "exit_code": 0,
+        })
+        rc, rr, so, se = H.run_ctl(["run-result", "--from-run", "real-json-probe"], self.env)
+        self.assertEqual(rc, 0, (so, se))
+        self.assertTrue(rr["ok"])
+        self.assertEqual(rr["status"], "SUCCESS")
+        self.assertEqual(rr["response"].strip(), "OK")
+        self.assertEqual(rr["outcome"], "pass")
+        self.assertGreater(rr["usage"]["total_tokens"], 0)
+        self.assertGreater(rr["duration_seconds"], 0)
 
 
 if __name__ == "__main__":

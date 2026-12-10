@@ -49,10 +49,16 @@ class SimulatedDistributionTests(unittest.TestCase):
         self.assertEqual(pj["dependencies"], ["agent-delegation@agent-delegation-mcp"])
         self.assertEqual(pj["version"], m["plugins"][0]["version"])
         hooks = json.load(open(os.path.join(H.PLUGIN_ROOT, "hooks", "hooks.json"), encoding="utf-8"))
-        ss = hooks["hooks"]["SessionStart"][0]
-        self.assertEqual(ss["matcher"], "startup|resume|compact")
-        self.assertIn("hook-session-start", ss["hooks"][0]["command"])
-        self.assertTrue(ss["hooks"][0]["command"].endswith("|| exit 0"))
+        ss_list = hooks["hooks"]["SessionStart"]
+        self.assertEqual(ss_list[0]["matcher"], "startup|resume")
+        self.assertIn("hook-session-start", ss_list[0]["hooks"][0]["command"])
+        self.assertTrue(ss_list[0]["hooks"][0]["command"].endswith("|| exit 0"))
+        self.assertEqual(ss_list[1]["matcher"], "compact")
+        self.assertIn("hook-pre-compact", ss_list[1]["hooks"][0]["command"])
+        self.assertTrue(ss_list[1]["hooks"][0]["command"].endswith("|| exit 0"))
+        pc_list = hooks["hooks"]["PreCompact"]
+        self.assertIn("hook-pre-compact", pc_list[0]["hooks"][0]["command"])
+        self.assertTrue(pc_list[0]["hooks"][0]["command"].endswith("|| exit 0"))
 
     def frontmatter(self):
         text = open(os.path.join(H.PLUGIN_ROOT, "skills", "antigravity-dev", "SKILL.md"), encoding="utf-8").read()

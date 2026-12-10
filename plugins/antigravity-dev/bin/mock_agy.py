@@ -137,14 +137,17 @@ def invalid_model(model, models):
 
 
 def run_print(args, cwd, scn):
+    t0 = time.monotonic()
     models = model_list(scn)
     model = opt(args, "--model")
     prompt = opt(args, "--print") or opt(args, "-p") or ""
+    json_mode = (opt(args, "--output-format") == "json" or "--output-format=json" in args)
     n = next_invocation(cwd)
     runs = scn.get("runs") or [[{"stdout": "mock: no scenario"}]]
     actions = runs[min(n, len(runs) - 1)]
     log(cwd, {"invocation": n, "model": model, "pid": os.getpid(), "prompt_preview": prompt[:200],
-              "guard_active": os.environ.get("AGY_GUARD_ACTIVE"), "env_keys": sorted(os.environ.keys())})
+              "guard_active": os.environ.get("AGY_GUARD_ACTIVE"), "env_keys": sorted(os.environ.keys()),
+              "output_format": "json" if json_mode else "text"})
     if model and model not in [m[0] for m in models]:
         return invalid_model(model, models)
     m429 = scn.get("model_429") or {}
@@ -153,6 +156,9 @@ def run_print(args, cwd, scn):
         sys.stderr.flush()
         return 3
     rc = 0
+    stdout_parts = []
+    denied_actions = []
+    usage_override = None
     for a in actions:
         if "write" in a:
             with open(safe_rel(cwd, a["write"]), "w", encoding="utf-8", newline="\n") as fh:
@@ -175,7 +181,14 @@ def run_print(args, cwd, scn):
             subprocess.run(["git", "add", "-A"], cwd=cwd, capture_output=True, check=False)
             subprocess.run(["git", "commit", "-q", "-m", a["git_commit"]], cwd=cwd, capture_output=True, check=False)
         elif "stdout" in a:
-            print(a["stdout"], flush=True)
+            if json_mode:
+                stdout_parts.append(str(a["stdout"]))
+            else:
+                print(a["stdout"], flush=True)
+        if "denied_actions" in a:
+            denied_actions.extend(a["denied_actions"] or [])
+        if "usage" in a:
+            usage_override = a["usage"]
         elif "stderr" in a:
             sys.stderr.write(a["stderr"] + "\n")
             sys.stderr.flush()
@@ -197,7 +210,27 @@ def run_print(args, cwd, scn):
             sys.stdout.flush()
             os._exit(3)
         elif "exit" in a:
-            return int(a["exit"])
+            rc = int(a["exit"])
+            break
+    if json_mode:
+        resp = ("\n".join(stdout_parts) + "\n") if stdout_parts else "OK\n"
+        payload = {
+            "conversation_id": "00000000-mock-0000-0000-000000000001",
+            "status": "SUCCESS" if rc == 0 else "ERROR",
+            "response": resp,
+            "duration_seconds": round(time.monotonic() - t0, 6),
+            "num_turns": 1,
+            "usage": usage_override if isinstance(usage_override, dict) else {
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "thinking_tokens": 5,
+                "cache_read_tokens": 0,
+                "total_tokens": 120,
+            },
+        }
+        if denied_actions:
+            payload["denied_actions"] = denied_actions
+        print(json.dumps(payload), flush=True)
     return rc
 
 

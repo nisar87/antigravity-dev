@@ -54,8 +54,8 @@ plugin to point `AGY_BIN` at a launcher that enters that environment. None is im
    launcher (`wsl.exe -d <distro> --cd <path> agy ...` or `docker exec`). Job-Object kill semantics then apply only to
    the `wsl.exe`/`docker` client; cancellation must also be verified inside. Note `/mnt/c` exposes the whole C: drive
    in WSL unless automount is disabled in `/etc/wsl.conf`.
-4. `agy --sandbox` ("terminal restrictions", seen in `agy --help` 1.5.27): undocumented scope; not evaluated because a
-   real `--print` run needs quota. Listed in `INTEGRATION-TESTS-PENDING.md`.
+4. `agy --sandbox` ("terminal restrictions", seen in `agy --help` 1.5.27):
+   2026-12-10, agy 1.5.27, model gemini-4-hydrogen-low, via agy-guard: with --sandbox, shell commands are blocked even inside the workspace (python --version: Access is denied), while the file tools still read ..\clean-settings-before-setup.json and wrote ..\sbx-canary.txt outside the workspace (verified on disk by the supervisor). Conclusion: --sandbox is a terminal restriction, not filesystem isolation, and it prevents builds/tests; not adopted.
 
 Until one of these is in place the workflow runs only while the user is present, with an approved iteration budget.
 

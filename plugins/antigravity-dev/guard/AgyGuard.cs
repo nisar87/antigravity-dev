@@ -337,6 +337,12 @@ namespace AgyGuard
                     }
                     childCmdLine.Append(strippedArgs);
                 }
+                if (needsLock &&
+                    string.Equals(Environment.GetEnvironmentVariable("AGY_GUARD_FORCE_JSON"), "1", StringComparison.Ordinal) &&
+                    !HasOutputFormatToken(args))
+                {
+                    childCmdLine.Append(" --output-format json");
+                }
 
                 string envMode = Environment.GetEnvironmentVariable("AGY_GUARD_ENV_MODE");
                 bool inheritEnv = string.Equals(envMode, "inherit", StringComparison.OrdinalIgnoreCase);
@@ -578,6 +584,23 @@ namespace AgyGuard
             for (int i = 0; i < args.Length; i++)
             {
                 if (string.Equals(args[i], "--print", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasOutputFormatToken(string[] args)
+        {
+            if (args == null)
+            {
+                return false;
+            }
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--output-format", StringComparison.Ordinal) ||
+                    args[i].StartsWith("--output-format=", StringComparison.Ordinal))
                 {
                     return true;
                 }

@@ -180,7 +180,11 @@ class SimulatedScenarioTests(unittest.TestCase):
         e = H.wait_for_child(p)
         self.assertIsNotNone(e, "mock did not start")
         self.cleanup_pids += [e["child_pid"], e["grandchild_pid"]]
-        rc, d, so, _ = H.run_ctl(["preflight"], self.env)
+        procs_path = os.path.join(self.data, "procs-live.json")
+        with open(procs_path, "w", encoding="utf-8") as fh:
+            json.dump([{"pid": proc.pid, "ppid": os.getpid(), "name": "agy-guard.exe",
+                        "command_line": "agy-guard.exe --print do-it"}], fh)
+        rc, d, so, _ = H.run_ctl(["preflight"], dict(self.env, AGYCTL_PROCS_JSON=procs_path))
         self.assertEqual(rc, 3, "preflight must see the live guard")
         rc, d, so, se = H.run_ctl(["cancel", "run-cancel"], self.env, timeout=60)
         self.assertEqual(rc, 0, so + se)
@@ -210,7 +214,10 @@ class SimulatedScenarioTests(unittest.TestCase):
         subprocess.run(["taskkill", "/PID", str(proc.pid), "/F"], capture_output=True, check=False)
         proc.wait(timeout=10)
         self.assertTrue(H.wait_dead([e["child_pid"], e["grandchild_pid"]]))
-        rc, d, so, _ = H.run_ctl(["preflight"], self.env)
+        procs_empty = os.path.join(self.data, "procs-empty.json")
+        with open(procs_empty, "w", encoding="utf-8") as fh:
+            json.dump([], fh)
+        rc, d, so, _ = H.run_ctl(["preflight"], dict(self.env, AGYCTL_PROCS_JSON=procs_empty))
         self.assertEqual(rc, 0, so)
         rc, _, text, _ = H.run_ctl(["summary", p], self.env)
         self.assertIn("R1 [OPEN]", text)

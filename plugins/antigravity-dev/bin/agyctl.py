@@ -32,7 +32,43 @@ def parse_iso_utc(value):
         return None
 
 
+def _normalize_proc_entry(item):
+    if "ProcessId" in item:
+        pid = item.get("ProcessId")
+        ppid = item.get("ParentProcessId")
+        cdate = item.get("CreationDate")
+        name = item.get("Name") or ""
+        cmdline = item.get("CommandLine") or ""
+    else:
+        pid = item.get("pid")
+        ppid = item.get("ppid", 0)
+        cdate = item.get("creation_date")
+        name = item.get("name") or ""
+        cmdline = item.get("command_line") or ""
+    if pid is None:
+        return None
+    return {
+        "pid": int(pid),
+        "ppid": int(ppid) if ppid is not None else 0,
+        "name": name,
+        "command_line": cmdline,
+        "creation_date": cdate,
+        "creation_ts": parse_iso_utc(cdate),
+    }
+
+
 def list_processes():
+    override = os.environ.get("AGYCTL_PROCS_JSON", "").strip()
+    if override:
+        if os.path.isfile(override):
+            with open(override, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        else:
+            data = json.loads(override)
+        if isinstance(data, dict):
+            data = [data]
+        return [p for p in (_normalize_proc_entry(i) for i in data if isinstance(i, dict)) if p is not None]
+
     proc = subprocess.run(
         ["powershell.exe", "-NoProfile", "-Command", PS_LIST_CMD],
         capture_output=True,
@@ -53,26 +89,7 @@ def list_processes():
     data = json.loads(raw)
     if isinstance(data, dict):
         data = [data]
-    result = []
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        pid = item.get("ProcessId")
-        ppid = item.get("ParentProcessId")
-        if pid is None:
-            continue
-        cdate = item.get("CreationDate")
-        result.append(
-            {
-                "pid": int(pid),
-                "ppid": int(ppid) if ppid is not None else 0,
-                "name": item.get("Name") or "",
-                "command_line": item.get("CommandLine") or "",
-                "creation_date": cdate,
-                "creation_ts": parse_iso_utc(cdate),
-            }
-        )
-    return result
+    return [p for p in (_normalize_proc_entry(i) for i in data if isinstance(i, dict)) if p is not None]
 
 
 def is_plugin_agy(proc):
@@ -508,11 +525,13 @@ MANAGED_ENV_KEYS = (
     "AGENT_MCP_QUOTA_CHECK_TIMEOUT",
     "MCP_TIMEOUT",
     "AGY_MCP_FATAL_PATTERNS",
+    "AGY_GUARD_FORCE_JSON",
 )
 STATIC_ENV = {
     "AGENT_MCP_QUOTA_CHECK_TIMEOUT": "20",
     "MCP_TIMEOUT": "60000",
     "AGY_MCP_FATAL_PATTERNS": "resource_exhausted,individual quota reached",
+    "AGY_GUARD_FORCE_JSON": "1",
 }
 
 WINGET_PACKAGES = [
@@ -1292,6 +1311,164 @@ def cmd_usage_snapshot(args):
     })
 
 
+def _parse_json_stdout(text):
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            return obj
+    except ValueError:
+        pass
+    for line in reversed(raw.splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                obj = json.loads(s)
+                if isinstance(obj, dict):
+                    return obj
+            except ValueError:
+                continue
+    return None
+
+
+def _has_quota_agy_error(text):
+    for line in (text or "").splitlines():
+        if "AGY_ERROR" in line and ("RESOURCE_EXHAUSTED" in line or "429" in line):
+            return True
+    return False
+
+
+def _add_token_totals(target, usage):
+    if not isinstance(usage, dict):
+        return
+    tok = target.setdefault("tokens", {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "total_tokens": 0,
+    })
+    for k in ("input_tokens", "output_tokens", "thinking_tokens", "total_tokens"):
+        v = usage.get(k)
+        if isinstance(v, (int, float)):
+            tok[k] = int(tok.get(k, 0)) + int(v)
+
+
+def _record_tokens_in_project(args, proj, iteration, run_id, model_name, outcome_kind, usage, duration_seconds, category):
+    st = load_state(proj)
+    tbi = st.setdefault("tokens_by_iteration", {})
+    it_key = str(iteration)
+    entry = {
+        "run_id": run_id,
+        "model": model_name,
+        "outcome": outcome_kind,
+        "input_tokens": int(usage.get("input_tokens") or 0),
+        "output_tokens": int(usage.get("output_tokens") or 0),
+        "thinking_tokens": int(usage.get("thinking_tokens") or 0),
+        "total_tokens": int(usage.get("total_tokens") or 0),
+        "duration_seconds": duration_seconds,
+        "tokens_recorded_in_stats": bool(model_name),
+    }
+    tbi[it_key] = entry
+    save_state(args, proj, st)
+    if model_name:
+        stats = load_model_stats(args)
+        key = "{}::{}".format(model_name, category or "general")
+        ent = stats["by_model_category"].setdefault(key, {
+            "model": model_name,
+            "category": category or "general",
+            "runs": 0,
+            "passes": 0,
+            "fails": 0,
+            "pool_consumption": {},
+        })
+        _add_token_totals(ent, usage)
+        atomic_write_text(model_stats_path(args), json.dumps(stats, indent=2) + "\n")
+
+
+def cmd_run_result(args):
+    rec_path = resolve_record_path(args.from_run)
+    if not os.path.isfile(rec_path):
+        return out({"ok": False, "error": "run record not found", "path": rec_path}, 2)
+    rec = read_json(rec_path)
+    if not isinstance(rec, dict):
+        return out({"ok": False, "error": "invalid run record", "path": rec_path}, 2)
+
+    stdout_path = rec.get("stdout_path")
+    stderr_path = rec.get("stderr_path")
+    exit_code = rec.get("exit_code")
+    stdout_text = ""
+    stderr_text = ""
+    if stdout_path and os.path.isfile(stdout_path):
+        with open(stdout_path, "r", encoding="utf-8", errors="replace") as fh:
+            stdout_text = fh.read()
+    if stderr_path and os.path.isfile(stderr_path):
+        with open(stderr_path, "r", encoding="utf-8", errors="replace") as fh:
+            stderr_text = fh.read()
+
+    parsed = _parse_json_stdout(stdout_text)
+    if parsed is None:
+        return out({
+            "ok": False,
+            "error": "stdout does not contain valid JSON",
+            "run_id": args.from_run,
+            "exit_code": exit_code,
+        }, 2)
+
+    status = parsed.get("status")
+    response = parsed.get("response") if parsed.get("response") is not None else ""
+    denied_actions = parsed.get("denied_actions") or []
+    if not isinstance(denied_actions, list):
+        denied_actions = [denied_actions]
+    raw_usage = parsed.get("usage") if isinstance(parsed.get("usage"), dict) else {}
+    usage = {
+        "input_tokens": int(raw_usage.get("input_tokens") or 0),
+        "output_tokens": int(raw_usage.get("output_tokens") or 0),
+        "thinking_tokens": int(raw_usage.get("thinking_tokens") or 0),
+        "total_tokens": int(raw_usage.get("total_tokens") or 0),
+    }
+    duration_seconds = parsed.get("duration_seconds")
+
+    if exit_code == 3 and (_has_quota_agy_error(stderr_text) or _has_quota_agy_error(stdout_text)):
+        outcome_kind = "quota"
+    elif denied_actions:
+        outcome_kind = "needs_permission"
+    elif exit_code == 0 or (exit_code is None and status == "SUCCESS"):
+        outcome_kind = "pass"
+    else:
+        outcome_kind = "fail"
+
+    counts_against_learning = outcome_kind not in ("quota", "needs_permission")
+
+    proj_cand = args.project_dir or rec.get("cwd")
+    recorded = False
+    if proj_cand and os.path.isfile(state_file(norm_project(proj_cand))):
+        proj = norm_project(proj_cand)
+        st = load_state(proj)
+        it_num = args.iteration if args.iteration is not None else st.get("iteration")
+        if it_num is not None:
+            model_name = args.model or rec.get("model")
+            _record_tokens_in_project(
+                args, proj, it_num, args.from_run, model_name, outcome_kind, usage, duration_seconds, args.category
+            )
+            recorded = True
+
+    return out({
+        "ok": True,
+        "run_id": args.from_run,
+        "exit_code": exit_code,
+        "status": status,
+        "response": response,
+        "denied_actions": denied_actions,
+        "usage": usage,
+        "duration_seconds": duration_seconds,
+        "outcome": outcome_kind,
+        "counts_against_model_learning": counts_against_learning,
+        "recorded": recorded,
+    })
+
+
 def cmd_outcome(args):
     proj = norm_project(args.project_dir)
     st = load_state(proj)
@@ -1314,11 +1491,34 @@ def cmd_outcome(args):
         "fails": 0,
         "pool_consumption": {},
     })
-    ent["runs"] += 1
-    if args.result == "pass":
-        ent["passes"] += 1
+    counts_for_learning = args.result not in ("quota", "needs_permission")
+    if counts_for_learning:
+        ent["runs"] += 1
+        if args.result == "pass":
+            ent["passes"] += 1
+        else:
+            ent["fails"] += 1
     else:
-        ent["fails"] += 1
+        ent[args.result + "_events"] = ent.get(args.result + "_events", 0) + 1
+
+    tok_arg = {}
+    for k in ("input_tokens", "output_tokens", "thinking_tokens", "total_tokens"):
+        val = getattr(args, k, None)
+        if val is not None:
+            tok_arg[k] = val
+    tbi_ent = (st.get("tokens_by_iteration") or {}).get(str(args.iteration))
+    if tok_arg:
+        _add_token_totals(ent, tok_arg)
+        tbi = st.setdefault("tokens_by_iteration", {})
+        cur_tbi = tbi.setdefault(str(args.iteration), {"model": args.model, "outcome": args.result})
+        cur_tbi.update(tok_arg)
+        cur_tbi["tokens_recorded_in_stats"] = True
+        save_state(args, proj, st)
+    elif isinstance(tbi_ent, dict) and not tbi_ent.get("tokens_recorded_in_stats"):
+        _add_token_totals(ent, tbi_ent)
+        tbi_ent["tokens_recorded_in_stats"] = True
+        save_state(args, proj, st)
+
     for pname, d in deltas.items():
         pc = ent["pool_consumption"].setdefault(pname, {
             "weekly_total": 0.0,
@@ -1328,8 +1528,9 @@ def cmd_outcome(args):
         })
         pc["weekly_total"] = round(pc["weekly_total"] + d["weekly"], 6)
         pc["5h_total"] = round(pc["5h_total"] + d["5h"], 6)
-        pc["weekly_mean"] = round(pc["weekly_total"] / ent["runs"], 6)
-        pc["5h_mean"] = round(pc["5h_total"] / ent["runs"], 6)
+        denom = max(1, ent["runs"])
+        pc["weekly_mean"] = round(pc["weekly_total"] / denom, 6)
+        pc["5h_mean"] = round(pc["5h_total"] / denom, 6)
     atomic_write_text(model_stats_path(args), json.dumps(stats, indent=2) + "\n")
 
     delta_str = ", ".join(
@@ -1343,7 +1544,9 @@ def cmd_outcome(args):
         "model": args.model,
         "category": args.category,
         "result": args.result,
+        "counts_against_model_learning": counts_for_learning,
         "deltas": deltas,
+        "tokens": (st.get("tokens_by_iteration") or {}).get(str(args.iteration)),
         "stats": ent,
     })
 
@@ -2187,6 +2390,18 @@ def kill_tree(pid):
     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
 
 
+MASKED_PIPE_RE = re.compile(r"(?<!\|)\|(?!\|)\s*(?:tail|head|grep|findstr|select-object)\b", re.I)
+MASKED_EXIT_RE = re.compile(r"(?:\|\|\s*true|;\s*exit\s+0)\s*;?\s*$", re.I)
+
+
+def lint_test_command(cmdline):
+    if MASKED_PIPE_RE.search(cmdline):
+        return "pipe to tail/head/grep/findstr/Select-Object masks exit code"
+    if MASKED_EXIT_RE.search(cmdline.strip()):
+        return "trailing '|| true' or '; exit 0' masks test failure"
+    return None
+
+
 def cmd_test(args):
     proj = norm_project(args.project_dir)
     st = read_json(state_file(proj))
@@ -2196,6 +2411,15 @@ def cmd_test(args):
         cmdline = stacks[0]["test"] if stacks and stacks[0]["test"] else None
     if not cmdline:
         return out({"ok": False, "error": "no test command detected; pass --cmd"}, 2)
+    if not getattr(args, "allow_pipe", False):
+        reason = lint_test_command(cmdline)
+        if reason:
+            return out({
+                "ok": False,
+                "error": "masked-failure lint: " + reason,
+                "command": cmdline,
+                "fix": "Remove the pipe/exit-masking or pass --allow-pipe if intentional (agyctl test already saves the full log and returns the last 30 lines).",
+            }, 9)
     logp = os.path.join(wf_dir(proj), "last-test.log") if os.path.isdir(wf_dir(proj)) else None
     t0 = time.monotonic()
     with tempfile.TemporaryFile() as tf:
@@ -2302,19 +2526,82 @@ def find_workflow_root(start):
     return None
 
 
-def cmd_hook_session_start(args):
+def _last_verified_commit(proj, st):
+    if st.get("last_verified_commit"):
+        return st["last_verified_commit"]
+    rc, so, _ = run_cmd(["git"] + GIT_SAFE + ["-C", proj, "rev-parse", "--short", "HEAD"], timeout=10)
+    return so.strip() if rc == 0 and so.strip() else "none"
+
+
+def capsule_lines(args, proj, max_lines=20):
+    st = read_json(state_file(proj)) or {}
+    q = load_quota(args)
+    blocked = [(p, e) for p, e in (q.get("pools") or {}).items() if e.get("blocked")]
+    quota_str = ("; ".join("{} until {}".format(p, e.get("reset_utc")) for p, e in blocked)) if blocked else "none"
+    reqs = st.get("requirements") or {}
+    unverified = [(rid, r) for rid, r in sorted(reqs.items()) if r.get("status") != "VERIFIED"]
+    of = [(k, f) for k, f in sorted((st.get("findings") or {}).items()) if f.get("status") == "open"]
+    phase = st.get("status") or "unknown"
+    if st.get("stop_reason"):
+        phase = "{} ({})".format(phase, st["stop_reason"])
+    nxt = "resume: quota-gate -> preflight -> brief -> dispatch" if st.get("status") != "stopped" else \
+        "stopped: ask the user before continuing"
+    if blocked:
+        nxt = "blocked by quota: wait for reset"
+
+    L = [
+        "[antigravity-dev] Compaction capsule: {}".format(proj),
+        "Iteration: {} / {} | Phase: {}".format(st.get("iteration"), st.get("budget"), phase),
+        "Last verified commit: {}".format(_last_verified_commit(proj, st)),
+        "Quota blocks: {}".format(quota_str),
+        "Open findings ({}):".format(len(of)),
+    ]
+    for k, f in of[:4]:
+        L.append("  {} ({}, {}x): {}".format(k, f.get("req") or "-", f.get("reopen_count", 0), (f.get("text") or "")[:60]))
+    L.append("Tracker not VERIFIED ({}):".format(len(unverified)))
+    for rid, r in unverified[:5]:
+        L.append("  {} [{}] {}".format(rid, r.get("status"), (r.get("text") or "")[:60]))
+    L.append("Next: " + nxt)
+    if len(L) > max_lines:
+        L = L[:max_lines - 1] + ["... (truncated)"]
+    return L
+
+
+def _hook_read_stdin():
     try:
-        cwd = None
-        try:
-            if not sys.stdin.isatty():
-                raw = sys.stdin.read()
-                if raw.strip():
-                    cwd = (json.loads(raw) or {}).get("cwd")
-        except Exception:
-            cwd = None
-        cwd = cwd or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        if not sys.stdin.isatty():
+            raw = sys.stdin.read()
+            if raw.strip():
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {}
+
+
+def cmd_hook_pre_compact(args):
+    try:
+        data = _hook_read_stdin()
+        cwd = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
         root = find_workflow_root(cwd)
         if not root:
+            return 0
+        print("\n".join(capsule_lines(args, root, max_lines=20)))
+    except Exception:
+        pass
+    return 0
+
+
+def cmd_hook_session_start(args):
+    try:
+        data = _hook_read_stdin()
+        cwd = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        root = find_workflow_root(cwd)
+        if not root:
+            return 0
+        if data.get("source") == "compact":
+            print("\n".join(capsule_lines(args, root, max_lines=20)))
             return 0
         lines = summary_lines(args, root, max_lines=25)
         print("[antigravity-dev] This is a supervised workflow project. To resume, the user runs "
@@ -2372,8 +2659,11 @@ def lock_commands(proj, sid, skip=()):
 
 
 def sddl(path):
-    rc, so, se = run_cmd(["powershell.exe", "-NoProfile", "-Command",
-                          "(Get-Acl -LiteralPath $env:AGYCTL_ACL_PATH).Sddl"],
+    cmd = (
+        "[System.IO.Directory]::GetAccessControl($env:AGYCTL_ACL_PATH)"
+        ".GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::All)"
+    )
+    rc, so, se = run_cmd(["powershell.exe", "-NoProfile", "-Command", cmd],
                          env=dict(os.environ, AGYCTL_ACL_PATH=path), timeout=60)
     return so.strip() if rc == 0 else None
 
@@ -2574,11 +2864,21 @@ def build_parser():
     p = sp("usage-snapshot", cmd_usage_snapshot, True)
     p.add_argument("--iteration", type=int, required=True)
     p.add_argument("--label", choices=["before", "after"], required=True)
+    p = sp("run-result", cmd_run_result)
+    p.add_argument("--from-run", required=True)
+    p.add_argument("--project-dir", default=None)
+    p.add_argument("--iteration", type=int, default=None)
+    p.add_argument("--model", default=None)
+    p.add_argument("--category", default="general")
     p = sp("outcome", cmd_outcome, True)
     p.add_argument("--iteration", type=int, required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--category", required=True)
-    p.add_argument("--result", choices=["pass", "fail"], required=True)
+    p.add_argument("--result", choices=["pass", "fail", "quota", "needs_permission"], required=True)
+    p.add_argument("--input-tokens", type=int, default=None)
+    p.add_argument("--output-tokens", type=int, default=None)
+    p.add_argument("--thinking-tokens", type=int, default=None)
+    p.add_argument("--total-tokens", type=int, default=None)
     p = sp("doctor", cmd_doctor)
     p.add_argument("--fast", action="store_true")
     p = sp("install-deps", cmd_install_deps)
@@ -2615,6 +2915,7 @@ def build_parser():
     p.add_argument("--text", required=True)
     sp("summary", cmd_summary, True)
     sp("hook-session-start", cmd_hook_session_start)
+    sp("hook-pre-compact", cmd_hook_pre_compact)
     sp("progress", cmd_progress, True)
     p = sp("verify", cmd_verify, True)
     p.add_argument("--req", required=True)
@@ -2629,6 +2930,7 @@ def build_parser():
     p = sp("test", cmd_test, True)
     p.add_argument("--timeout", type=int, default=600)
     p.add_argument("--cmd", default=None)
+    p.add_argument("--allow-pipe", action="store_true")
     p = sp("quota-gate", cmd_quota_gate)
     p.add_argument("--model")
     p.add_argument("--pool")

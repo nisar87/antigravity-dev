@@ -73,13 +73,21 @@ marked REAL. Commits: see `docs/DEV-REPORT-1.md`.
 | R-53 | 15% default reserve (`reserve.<pool> = 0.15` in `config.json`, configurable via `agyctl config`) | IMPLEMENTED | test_agyctl_ext.test_quota_gate_rules, test_config_get_set | PENDING AUDIT |
 | R-54 | Unknown quota is ALWAYS a blocker (`quota_unknown`, exit 8) | IMPLEMENTED | test_agyctl_ext.test_quota_gate_rules | PENDING AUDIT |
 | R-55 | Pause + preserve state on insufficient quota (exit 8 with `resume_after_utc`, state untouched) | IMPLEMENTED | test_scenarios.test_quota_exhaustion_blocks_and_auto_unblocks | PENDING AUDIT |
-| R-56 | Per-model consumption/outcome tracking (`usage-snapshot`, `outcome`, `model-stats.json`) and learning (>= 3 clean passes lowers start index) | IMPLEMENTED | test_agyctl_ext.test_outcome_deltas_and_learning | PENDING AUDIT |
+| R-56 | Per-model consumption/outcome tracking (`usage-snapshot`, `outcome`, `model-stats.json`) and learning (>= 3 clean passes lowers start index); tokens recorded when available | IMPLEMENTED | test_agyctl_ext.test_outcome_deltas_and_learning, test_guard_force_json_and_run_result_tokens_and_outcomes | PENDING AUDIT |
 | R-57 | Escalation only on complexity or failures (`-high` only if complex or failures >= 2; `-xhigh` never by default) | IMPLEMENTED | test_agyctl_ext.test_models_select_escalation_and_bounds | PENDING AUDIT |
 | R-58 | Default model is Gemini 4 Hydrogen (Medium) for normal tasks | IMPLEMENTED | test_agyctl_ext.test_models_select_escalation_and_bounds, test_real_agy_usage_and_select (REAL) | PENDING AUDIT |
 | R-59 | No paid overage / billing changes ("upgrade your subscription" / "overage" treated purely as limit) | IMPLEMENTED | test_agyctl_ext.test_quota_record_overage_treated_as_limit; docs/SECURITY.md | PENDING AUDIT |
 | R-60 | Claude Pro + Google AI Pro baseline (two-pool quota-aware workflow without paid overages) | IMPLEMENTED | docs/SECURITY.md; config defaults (`DEFAULT_RESERVE = 0.15`, `DEFAULT_LADDER`) | PENDING AUDIT |
 | R-61 | Minimal Claude tokens (incremental briefs, compact `audit-pack`, `<60` line summaries) | IMPLEMENTED | test_agyctl_ext.test_brief_is_compact_and_incremental, test_summary_under_60_lines | PENDING AUDIT |
 | R-62 | `ensure` returns `consent_add_dependency_marketplace` when `extraKnownMarketplaces` lacks `agent-delegation-mcp`; `add-dependency-marketplace --yes` adds it | IMPLEMENTED | test_agyctl_ext.test_ensure_marketplace_and_add_dependency | PENDING AUDIT |
+
+## Iteration 13 (test isolation, structured results/tokens, pipe lint, compaction capsule)
+
+| ID | Requirement | Status | Evidence (test names, commit) | Auditor verdict |
+| --- | --- | --- | --- | --- |
+| R-63 | Structured agy results (`AGY_GUARD_FORCE_JSON=1` in guard + `setup`, `agyctl run-result --from-run`, tokens in `state.json` + `model-stats.json`, `quota` / `needs_permission` excluded from model learning) | IMPLEMENTED | test_agyctl_ext.test_guard_force_json_and_run_result_tokens_and_outcomes, test_real_probe_json_parsed_by_run_result (REAL); docs/evidence/agy-json-probe.json | PENDING AUDIT |
+| R-64 | Masked-failure lint (`agyctl test` refuses exit 9 with fix text on `tail`/`head`/`grep`/`findstr`/`Select-Object` pipes or `\|\| true` / `; exit 0`, unless `--allow-pipe`) | IMPLEMENTED | test_agyctl_ext.test_masked_failure_lint_refuses_each_pattern_and_allows_with_flag | PENDING AUDIT |
+| R-65 | Compaction capsule (`PreCompact` + `SessionStart` `compact` hooks running `agyctl hook-pre-compact`, `<= 20` lines inside workflow project, silent outside, exit 0 on error) | IMPLEMENTED | test_agyctl_ext.test_compaction_capsule_pre_compact_and_session_start | PENDING AUDIT |
 
 ## Code intelligence (iteration 13-14)
 
