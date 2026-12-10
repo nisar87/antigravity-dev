@@ -1,0 +1,32 @@
+#!/bin/sh
+# Client-side pre-push speed bump: blocks branch deletion, protected branches,
+# and non-fast-forward (force) pushes. Bypassable with --no-verify.
+
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+    # Skip empty lines
+    [ -z "$local_ref" ] && continue
+
+    # 1. Block branch/tag deletion (local_sha is all zeros)
+    if [ -z "$(printf '%s' "$local_sha" | tr -d '0')" ]; then
+        echo "pre-push: BLOCKED branch/ref deletion for $remote_ref" >&2
+        exit 1
+    fi
+
+    # 2. Block pushes to protected branches
+    case "$remote_ref" in
+        refs/heads/main|refs/heads/master|refs/heads/production|refs/heads/prod|refs/heads/release/*)
+            echo "pre-push: BLOCKED push to protected branch $remote_ref" >&2
+            exit 1
+            ;;
+    esac
+
+    # 3. Block non-fast-forward (force) pushes when remote_sha is non-zero
+    if [ -n "$(printf '%s' "$remote_sha" | tr -d '0')" ]; then
+        if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+            echo "pre-push: BLOCKED non-fast-forward (force) push to $remote_ref ($remote_sha -> $local_sha)" >&2
+            exit 1
+        fi
+    fi
+done
+
+exit 0

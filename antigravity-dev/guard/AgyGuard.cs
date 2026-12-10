@@ -1,0 +1,835 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace AgyGuard
+{
+    internal static class Program
+    {
+        private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+        private const int JobObjectExtendedLimitInformation = 9;
+
+        private const uint CREATE_SUSPENDED = 0x00000004;
+        private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+
+        private const uint WAIT_OBJECT_0 = 0x00000000;
+        private const uint WAIT_TIMEOUT = 0x00000102;
+        private const uint INFINITE = 0xFFFFFFFF;
+
+        private const uint TOKEN_ASSIGN_PRIMARY = 0x0001;
+        private const uint TOKEN_DUPLICATE = 0x0002;
+        private const uint TOKEN_QUERY = 0x0008;
+        private const uint TOKEN_ADJUST_DEFAULT = 0x0080;
+        private const uint MAXIMUM_ALLOWED = 0x02000000;
+
+        private const int SecurityImpersonation = 2;
+        private const int TokenPrimary = 1;
+        private const int TokenIntegrityLevel = 25;
+        private const uint SE_GROUP_INTEGRITY = 0x00000020;
+
+        private const string SingleRunMutexName = @"Local\AgyGuardSingleRun";
+        private const int DefaultMaxSeconds = 3900;
+
+        private static readonly HashSet<string> AllowedEnvVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "WINDIR",
+            "COMSPEC",
+            "PATH",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "USERNAME",
+            "USERDOMAIN",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PROGRAMDATA",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "PROGRAMW6432",
+            "COMMONPROGRAMFILES",
+            "COMMONPROGRAMFILES(X86)",
+            "COMMONPROGRAMW6432",
+            "PUBLIC",
+            "ALLUSERSPROFILE",
+            "COMPUTERNAME",
+            "OS",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+            "PROCESSOR_IDENTIFIER",
+            "PROCESSOR_LEVEL",
+            "PROCESSOR_REVISION",
+            "LANG",
+            "LC_ALL",
+            "TZ",
+            "TERM",
+            "NO_COLOR",
+            "PYTHONUTF8",
+            "PYTHONIOENCODING"
+        };
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize;
+            public UIntPtr MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IO_COUNTERS
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        {
+            public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+            public IO_COUNTERS IoInfo;
+            public UIntPtr ProcessMemoryLimit;
+            public UIntPtr JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed;
+            public UIntPtr PeakJobMemoryUsed;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFO
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX;
+            public int dwY;
+            public int dwXSize;
+            public int dwYSize;
+            public int dwXCountChars;
+            public int dwYCountChars;
+            public int dwFillAttribute;
+            public int dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2;
+            public IntPtr hStdInput;
+            public IntPtr hStdOutput;
+            public IntPtr hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public int dwProcessId;
+            public int dwThreadId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SID_AND_ATTRIBUTES
+        {
+            public IntPtr Sid;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TOKEN_MANDATORY_LABEL
+        {
+            public SID_AND_ATTRIBUTES Label;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetCommandLineW();
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetInformationJobObject(
+            IntPtr hJob,
+            int JobObjectInfoClass,
+            ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo,
+            uint cbJobObjectInfoLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateProcessW(
+            string lpApplicationName,
+            StringBuilder lpCommandLine,
+            IntPtr lpProcessAttributes,
+            IntPtr lpThreadAttributes,
+            [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+            uint dwCreationFlags,
+            IntPtr lpEnvironment,
+            string lpCurrentDirectory,
+            ref STARTUPINFO lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateProcessAsUserW(
+            IntPtr hToken,
+            string lpApplicationName,
+            StringBuilder lpCommandLine,
+            IntPtr lpProcessAttributes,
+            IntPtr lpThreadAttributes,
+            [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+            uint dwCreationFlags,
+            IntPtr lpEnvironment,
+            string lpCurrentDirectory,
+            ref STARTUPINFO lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint ResumeThread(IntPtr hThread);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LocalFree(IntPtr hMem);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DuplicateTokenEx(
+            IntPtr hExistingToken,
+            uint dwDesiredAccess,
+            IntPtr lpTokenAttributes,
+            int ImpersonationLevel,
+            int TokenType,
+            out IntPtr phNewToken);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool ConvertStringSidToSidW(string StringSid, out IntPtr Sid);
+
+        [DllImport("advapi32.dll")]
+        private static extern int GetLengthSid(IntPtr pSid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetTokenInformation(
+            IntPtr TokenHandle,
+            int TokenInformationClass,
+            ref TOKEN_MANDATORY_LABEL TokenInformation,
+            uint TokenInformationLength);
+
+        private static int Main(string[] args)
+        {
+            bool needsLock = HasPrintToken(args);
+            Mutex singleRunMutex = null;
+            bool mutexOwned = false;
+
+            IntPtr hJob = IntPtr.Zero;
+            IntPtr hLowToken = IntPtr.Zero;
+            IntPtr lpEnv = IntPtr.Zero;
+            PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
+
+            try
+            {
+                if (needsLock)
+                {
+                    bool createdNew;
+                    singleRunMutex = new Mutex(false, SingleRunMutexName, out createdNew);
+                    try
+                    {
+                        mutexOwned = singleRunMutex.WaitOne(0, false);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        mutexOwned = true;
+                    }
+
+                    if (!mutexOwned)
+                    {
+                        Console.Error.WriteLine("agy-guard: another agy dispatch is already running");
+                        return 75;
+                    }
+                }
+
+                string realTarget = GetRealTarget();
+                string rawCmdLine = Marshal.PtrToStringUni(GetCommandLineW()) ?? string.Empty;
+                string strippedArgs = StripFirstToken(rawCmdLine);
+
+                StringBuilder childCmdLine = new StringBuilder();
+                childCmdLine.Append('"').Append(realTarget).Append('"');
+                if (strippedArgs.Length > 0)
+                {
+                    if (strippedArgs[0] != ' ' && strippedArgs[0] != '\t')
+                    {
+                        childCmdLine.Append(' ');
+                    }
+                    childCmdLine.Append(strippedArgs);
+                }
+
+                string envMode = Environment.GetEnvironmentVariable("AGY_GUARD_ENV_MODE");
+                bool inheritEnv = string.Equals(envMode, "inherit", StringComparison.OrdinalIgnoreCase);
+                if (!inheritEnv)
+                {
+                    lpEnv = BuildScrubbedEnvironmentBlock();
+                }
+
+                bool useLowIntegrity = string.Equals(
+                    Environment.GetEnvironmentVariable("AGY_GUARD_INTEGRITY"),
+                    "low",
+                    StringComparison.OrdinalIgnoreCase);
+
+                hJob = CreateJobObjectW(IntPtr.Zero, null);
+                if (hJob == IntPtr.Zero)
+                {
+                    Console.Error.WriteLine("agy-guard: CreateJobObject failed (" + Marshal.GetLastWin32Error() + ")");
+                    return 1;
+                }
+
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION jobInfo = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                jobInfo.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                int infoSize = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+                if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, ref jobInfo, (uint)infoSize))
+                {
+                    Console.Error.WriteLine("agy-guard: SetInformationJobObject failed (" + Marshal.GetLastWin32Error() + ")");
+                    return 1;
+                }
+
+                STARTUPINFO si = new STARTUPINFO();
+                si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+
+                uint creationFlags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
+                string appName = (realTarget.IndexOf('\\') >= 0 || realTarget.IndexOf('/') >= 0) ? realTarget : null;
+
+                bool created;
+                if (useLowIntegrity)
+                {
+                    hLowToken = CreateLowIntegrityPrimaryToken();
+                    if (hLowToken == IntPtr.Zero)
+                    {
+                        return 1;
+                    }
+                    created = CreateProcessAsUserW(
+                        hLowToken,
+                        appName,
+                        childCmdLine,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        true,
+                        creationFlags,
+                        lpEnv,
+                        null,
+                        ref si,
+                        out pi);
+                }
+                else
+                {
+                    created = CreateProcessW(
+                        appName,
+                        childCmdLine,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        true,
+                        creationFlags,
+                        lpEnv,
+                        null,
+                        ref si,
+                        out pi);
+                }
+
+                if (!created)
+                {
+                    Console.Error.WriteLine("agy-guard: failed to launch target '" + realTarget + "' (win32=" + Marshal.GetLastWin32Error() + ")");
+                    return 1;
+                }
+
+                if (!AssignProcessToJobObject(hJob, pi.hProcess))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    TerminateProcess(pi.hProcess, 1);
+                    Console.Error.WriteLine("agy-guard: AssignProcessToJobObject failed (" + err + ")");
+                    return 1;
+                }
+
+                int guardPid = Process.GetCurrentProcess().Id;
+                string stateFilePath = GetStateFilePath(guardPid);
+                string startedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                string argsPreview = BuildArgsPreview(strippedArgs);
+                string integrityLabel = useLowIntegrity ? "low" : "default";
+                string cwd = Environment.CurrentDirectory;
+
+                WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "running", null);
+
+                if (ResumeThread(pi.hThread) == unchecked((uint)-1))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    TerminateJobObject(hJob, 1);
+                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "exited", 1);
+                    Console.Error.WriteLine("agy-guard: ResumeThread failed (" + err + ")");
+                    return 1;
+                }
+
+                CloseHandle(pi.hThread);
+                pi.hThread = IntPtr.Zero;
+
+                int maxSeconds = GetMaxSeconds();
+                uint waitResult = WaitProcessWithTimeout(pi.hProcess, maxSeconds);
+
+                if (waitResult == WAIT_TIMEOUT)
+                {
+                    TerminateJobObject(hJob, 124);
+                    WaitForSingleObject(pi.hProcess, 5000);
+                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "exited", 124);
+                    Console.Error.WriteLine("agy-guard: wall-clock limit reached, process tree terminated");
+                    return 124;
+                }
+
+                if (waitResult != WAIT_OBJECT_0)
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    TerminateJobObject(hJob, 1);
+                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "exited", 1);
+                    Console.Error.WriteLine("agy-guard: WaitForSingleObject failed (" + err + ")");
+                    return 1;
+                }
+
+                uint rawExitCode;
+                if (!GetExitCodeProcess(pi.hProcess, out rawExitCode))
+                {
+                    rawExitCode = 1;
+                }
+                int exitCode = unchecked((int)rawExitCode);
+                WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "exited", exitCode);
+                return exitCode;
+            }
+            finally
+            {
+                if (pi.hThread != IntPtr.Zero)
+                {
+                    CloseHandle(pi.hThread);
+                }
+                if (pi.hProcess != IntPtr.Zero)
+                {
+                    CloseHandle(pi.hProcess);
+                }
+                if (hJob != IntPtr.Zero)
+                {
+                    CloseHandle(hJob);
+                }
+                if (hLowToken != IntPtr.Zero)
+                {
+                    CloseHandle(hLowToken);
+                }
+                if (lpEnv != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(lpEnv);
+                }
+                if (singleRunMutex != null)
+                {
+                    if (mutexOwned)
+                    {
+                        try
+                        {
+                            singleRunMutex.ReleaseMutex();
+                        }
+                        catch (ApplicationException)
+                        {
+                        }
+                    }
+                    singleRunMutex.Dispose();
+                }
+            }
+        }
+
+        private static bool HasPrintToken(string[] args)
+        {
+            if (args == null)
+            {
+                return false;
+            }
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--print", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static string GetRealTarget()
+        {
+            string overridePath = Environment.GetEnvironmentVariable("AGY_GUARD_REAL_AGY");
+            if (!string.IsNullOrEmpty(overridePath))
+            {
+                string trimmed = overridePath.Trim();
+                if (trimmed.Length > 0)
+                {
+                    return trimmed;
+                }
+            }
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(Path.Combine(Path.Combine(localAppData, "agy"), "bin"), "agy.exe");
+        }
+
+        private static string StripFirstToken(string cmdLine)
+        {
+            if (string.IsNullOrEmpty(cmdLine))
+            {
+                return string.Empty;
+            }
+            int i = 0;
+            int len = cmdLine.Length;
+            while (i < len && (cmdLine[i] == ' ' || cmdLine[i] == '\t'))
+            {
+                i++;
+            }
+            bool inQuotes = false;
+            while (i < len)
+            {
+                char c = cmdLine[i];
+                if (c == '"')
+                {
+                    inQuotes = !inQuotes;
+                }
+                else if (!inQuotes && (c == ' ' || c == '\t' || c == '\r' || c == '\n'))
+                {
+                    break;
+                }
+                i++;
+            }
+            return cmdLine.Substring(i);
+        }
+
+        private static IntPtr BuildScrubbedEnvironmentBlock()
+        {
+            List<string> exactExtra = new List<string>();
+            List<string> prefixExtra = new List<string>();
+
+            string allowRaw = Environment.GetEnvironmentVariable("AGY_GUARD_ENV_ALLOW");
+            if (!string.IsNullOrEmpty(allowRaw))
+            {
+                string[] parts = allowRaw.Split(',');
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string entry = parts[i].Trim();
+                    if (entry.Length == 0)
+                    {
+                        continue;
+                    }
+                    if (entry.EndsWith("*", StringComparison.Ordinal))
+                    {
+                        prefixExtra.Add(entry.Substring(0, entry.Length - 1));
+                    }
+                    else
+                    {
+                        exactExtra.Add(entry);
+                    }
+                }
+            }
+
+            SortedDictionary<string, string> filtered = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            IDictionary envVars = Environment.GetEnvironmentVariables();
+            foreach (DictionaryEntry de in envVars)
+            {
+                string key = de.Key as string;
+                string val = de.Value as string;
+                if (string.IsNullOrEmpty(key) || val == null)
+                {
+                    continue;
+                }
+                if (IsEnvAllowed(key, exactExtra, prefixExtra))
+                {
+                    filtered[key] = val;
+                }
+            }
+
+            filtered["AGY_GUARD_ACTIVE"] = "1";
+
+            StringBuilder sb = new StringBuilder();
+            foreach (KeyValuePair<string, string> kv in filtered)
+            {
+                sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
+            }
+            sb.Append('\0');
+
+            byte[] bytes = Encoding.Unicode.GetBytes(sb.ToString());
+            IntPtr ptr = Marshal.AllocHGlobal(bytes.Length);
+            Marshal.Copy(bytes, 0, ptr, bytes.Length);
+            return ptr;
+        }
+
+        private static bool IsEnvAllowed(string name, List<string> exactExtra, List<string> prefixExtra)
+        {
+            if (AllowedEnvVars.Contains(name))
+            {
+                return true;
+            }
+            for (int i = 0; i < exactExtra.Count; i++)
+            {
+                if (string.Equals(name, exactExtra[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            for (int i = 0; i < prefixExtra.Count; i++)
+            {
+                if (name.StartsWith(prefixExtra[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static IntPtr CreateLowIntegrityPrimaryToken()
+        {
+            IntPtr hToken = IntPtr.Zero;
+            IntPtr hNewToken = IntPtr.Zero;
+            IntPtr pIntegritySid = IntPtr.Zero;
+
+            try
+            {
+                if (!OpenProcessToken(
+                    GetCurrentProcess(),
+                    TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
+                    out hToken))
+                {
+                    Console.Error.WriteLine("agy-guard: OpenProcessToken failed (" + Marshal.GetLastWin32Error() + ")");
+                    return IntPtr.Zero;
+                }
+
+                if (!DuplicateTokenEx(
+                    hToken,
+                    MAXIMUM_ALLOWED,
+                    IntPtr.Zero,
+                    SecurityImpersonation,
+                    TokenPrimary,
+                    out hNewToken))
+                {
+                    Console.Error.WriteLine("agy-guard: DuplicateTokenEx failed (" + Marshal.GetLastWin32Error() + ")");
+                    return IntPtr.Zero;
+                }
+
+                if (!ConvertStringSidToSidW("S-1-16-4096", out pIntegritySid))
+                {
+                    Console.Error.WriteLine("agy-guard: ConvertStringSidToSidW failed (" + Marshal.GetLastWin32Error() + ")");
+                    CloseHandle(hNewToken);
+                    return IntPtr.Zero;
+                }
+
+                TOKEN_MANDATORY_LABEL tml = new TOKEN_MANDATORY_LABEL();
+                tml.Label.Attributes = SE_GROUP_INTEGRITY;
+                tml.Label.Sid = pIntegritySid;
+
+                uint size = (uint)(Marshal.SizeOf(typeof(TOKEN_MANDATORY_LABEL)) + GetLengthSid(pIntegritySid));
+                if (!SetTokenInformation(hNewToken, TokenIntegrityLevel, ref tml, size))
+                {
+                    Console.Error.WriteLine("agy-guard: SetTokenInformation failed (" + Marshal.GetLastWin32Error() + ")");
+                    CloseHandle(hNewToken);
+                    return IntPtr.Zero;
+                }
+
+                IntPtr result = hNewToken;
+                hNewToken = IntPtr.Zero;
+                return result;
+            }
+            finally
+            {
+                if (pIntegritySid != IntPtr.Zero)
+                {
+                    LocalFree(pIntegritySid);
+                }
+                if (hToken != IntPtr.Zero)
+                {
+                    CloseHandle(hToken);
+                }
+                if (hNewToken != IntPtr.Zero)
+                {
+                    CloseHandle(hNewToken);
+                }
+            }
+        }
+
+        private static int GetMaxSeconds()
+        {
+            string raw = Environment.GetEnvironmentVariable("AGY_GUARD_MAX_SECONDS");
+            if (string.IsNullOrEmpty(raw))
+            {
+                return DefaultMaxSeconds;
+            }
+            int parsed;
+            if (int.TryParse(raw.Trim(), out parsed) && parsed > 0)
+            {
+                return parsed;
+            }
+            return DefaultMaxSeconds;
+        }
+
+        private static uint WaitProcessWithTimeout(IntPtr hProcess, int maxSeconds)
+        {
+            long remainingMs = (long)maxSeconds * 1000L;
+            while (remainingMs > 0)
+            {
+                uint chunk = remainingMs > int.MaxValue ? (uint)int.MaxValue : (uint)remainingMs;
+                uint res = WaitForSingleObject(hProcess, chunk);
+                if (res != WAIT_TIMEOUT)
+                {
+                    return res;
+                }
+                remainingMs -= chunk;
+            }
+            return WAIT_TIMEOUT;
+        }
+
+        private static string GetStateFilePath(int guardPid)
+        {
+            string stateDir = Environment.GetEnvironmentVariable("AGY_GUARD_STATE_DIR");
+            if (string.IsNullOrEmpty(stateDir) || stateDir.Trim().Length == 0)
+            {
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                stateDir = Path.Combine(Path.Combine(localAppData, "agy-guard"), "runs");
+            }
+            else
+            {
+                stateDir = stateDir.Trim();
+            }
+            Directory.CreateDirectory(stateDir);
+            return Path.Combine(stateDir, guardPid + ".json");
+        }
+
+        private static string BuildArgsPreview(string strippedArgs)
+        {
+            string trimmed = strippedArgs.TrimStart(' ', '\t');
+            if (trimmed.Length <= 200)
+            {
+                return trimmed;
+            }
+            return trimmed.Substring(0, 200);
+        }
+
+        private static void WriteStateFile(
+            string path,
+            int guardPid,
+            int childPid,
+            string cwd,
+            string startedUtc,
+            string argsPreview,
+            string integrity,
+            string state,
+            int? exitCode)
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append("{\n");
+                sb.Append("  \"guard_pid\": ").Append(guardPid).Append(",\n");
+                sb.Append("  \"child_pid\": ").Append(childPid).Append(",\n");
+                sb.Append("  \"cwd\": \"").Append(JsonEscape(cwd)).Append("\",\n");
+                sb.Append("  \"started_utc\": \"").Append(JsonEscape(startedUtc)).Append("\",\n");
+                sb.Append("  \"args_preview\": \"").Append(JsonEscape(argsPreview)).Append("\",\n");
+                sb.Append("  \"integrity\": \"").Append(JsonEscape(integrity)).Append("\",\n");
+                sb.Append("  \"state\": \"").Append(JsonEscape(state)).Append("\",\n");
+                sb.Append("  \"exit_code\": ").Append(exitCode.HasValue ? exitCode.Value.ToString() : "null").Append("\n");
+                sb.Append("}\n");
+
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("agy-guard: warning: failed to write state file: " + ex.Message);
+            }
+        }
+
+        private static string JsonEscape(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return string.Empty;
+            }
+            StringBuilder sb = new StringBuilder(value.Length + 8);
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                switch (c)
+                {
+                    case '\\':
+                        sb.Append("\\\\");
+                        break;
+                    case '"':
+                        sb.Append("\\\"");
+                        break;
+                    case '\b':
+                        sb.Append("\\b");
+                        break;
+                    case '\f':
+                        sb.Append("\\f");
+                        break;
+                    case '\n':
+                        sb.Append("\\n");
+                        break;
+                    case '\r':
+                        sb.Append("\\r");
+                        break;
+                    case '\t':
+                        sb.Append("\\t");
+                        break;
+                    default:
+                        if (c < 0x20)
+                        {
+                            sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        }
+                        else
+                        {
+                            sb.Append(c);
+                        }
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+    }
+}
