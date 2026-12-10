@@ -1,0 +1,61 @@
+$ claude plugin marketplace add <home>/AppData/Local/Temp/antigravity-dev-plugin
+Adding marketplace…✔ Successfully added marketplace: antigravity-dev (declared in user settings)
+rc=0
+$ claude plugin marketplace add artcar12/agent-delegation-mcp
+Adding marketplace…SSH not configured, cloning via HTTPS: https://github.com/artcar12/agent-delegation-mcp.git
+Refreshing marketplace cache (timeout: 120s)…
+Cloning repository (timeout: 120s): https://github.com/artcar12/agent-delegation-mcp.git
+Clone complete, validating marketplace…
+Cleaning up old marketplace cache…
+✔ Successfully added marketplace: agent-delegation-mcp (declared in user settings)
+rc=0
+$ claude plugin install antigravity-dev@antigravity-dev
+Installing plugin "antigravity-dev@antigravity-dev"...✔ Successfully installed plugin: antigravity-dev@antigravity-dev (scope: user) (+ 1 dependency: agent-delegation)
+rc=0
+$ claude plugin list
+Installed plugins:
+
+  ❯ agent-delegation@agent-delegation-mcp
+    Version: 1.13.2
+    Scope: user
+    Status: ✔ enabled
+
+  ❯ antigravity-dev@antigravity-dev
+    Version: 0.1.0
+    Read from: <home>\AppData\Local\Temp\antigravity-dev-plugin\plugins\antigravity-dev
+    Scope: user
+    Status: ✔ enabled
+
+Synced from claude.ai:
+
+  ❯ searchfit-seo@synced
+    Version: 1.0.0
+    Path: <home>\.antigravity-dev\test\nu\cfg\plugins\synced\<org-uuid>_<account-uuid>\ff1c814e-558b-49d7-92c2-40ea2ad068d4
+    Status: ✔ loaded
+
+  ❯ design@synced
+    Version: 1.2.0
+    Path: <home>\.antigravity-dev\test\nu\cfg\plugins\synced\<org-uuid>_<account-uuid>\afe29730-8d0c-470c-801a-a52a510c0510
+    Status: ✔ loaded
+
+Built-in plugins:
+
+  ❯ cc-plugin-agents-md@builtin
+    Status: ✔ enabled
+
+  ❯ cc-plugin-plugin-authoring@builtin
+    Status: ✔ enabled
+
+  ❯ cc-plugin-privacy@builtin
+    Status: ✔ enabled
+
+  ❯ cc-plugin-telemetry@builtin
+    Status: ✔ enabled
+
+  ❯ cc-plugin-verbs@builtin
+    Status: ✔ enabled
+
+  ❯ cc-plugin-you-should-know@builtin
+    Status: ✘ disabled
+
+rc=0
