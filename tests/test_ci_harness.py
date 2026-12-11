@@ -1,5 +1,8 @@
 """SIMULATED: CI workflow invariants, privacy_scan, shims, and registry-safety guards."""
 
+import contextlib
+import importlib
+import io
 import json
 import os
 import re
@@ -8,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import helpers as H
 
@@ -122,6 +126,70 @@ class SimulatedCIHarnessTests(unittest.TestCase):
         )
         self.assertEqual(p.returncode, 2)
         self.assertIn("CI=true and GITHUB_ACTIONS=true", p.stdout)
+
+    def test_all_registry_ci_jobs_refuse_without_env_or_fake_registry_and_never_write_winreg(self):
+        if CI_DIR not in sys.path:
+            sys.path.insert(0, CI_DIR)
+
+        registry_jobs = ("job_upgrade", "job_recovery", "job_fresh_install")
+        env_variants = (
+            {},
+            {"CI": "true"},
+            {"GITHUB_ACTIONS": "true"},
+            {"CI": "false", "GITHUB_ACTIONS": "true"},
+        )
+
+        for mod_name in registry_jobs:
+            script_path = os.path.join(CI_DIR, f"{mod_name}.py")
+            for extra_ci_env in env_variants:
+                with self.subTest(job=mod_name, mode="subprocess", ci_env=extra_ci_env):
+                    env = H.clean_env(extra_ci_env)
+                    if "CI" not in extra_ci_env:
+                        env.pop("CI", None)
+                    if "GITHUB_ACTIONS" not in extra_ci_env:
+                        env.pop("GITHUB_ACTIONS", None)
+                    p = subprocess.run(
+                        [sys.executable, "-B", script_path],
+                        env=env, capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertEqual(p.returncode, 2)
+                    payload = json.loads(p.stdout.strip())
+                    self.assertFalse(payload.get("ok"))
+                    self.assertIn("CI=true and GITHUB_ACTIONS=true", payload.get("error", ""))
+                    self.assertIn("--fake-registry", payload.get("error", ""))
+
+            with self.subTest(job=mod_name, mode="mock_winreg"):
+                mock_winreg = mock.MagicMock(name="winreg")
+                scrubbed_env = H.clean_env()
+                scrubbed_env.pop("CI", None)
+                scrubbed_env.pop("GITHUB_ACTIONS", None)
+                with mock.patch.dict(os.environ, scrubbed_env, clear=True), \
+                        mock.patch.dict(sys.modules, {"winreg": mock_winreg}):
+                    mod = importlib.import_module(mod_name)
+                    buf = io.StringIO()
+                    winreg_patch = (
+                        mock.patch.object(mod, "winreg", mock_winreg)
+                        if hasattr(mod, "winreg")
+                        else contextlib.nullcontext()
+                    )
+                    with winreg_patch, \
+                            mock.patch("sys.stdout", buf), \
+                            mock.patch.object(mod.subprocess, "run") as mock_run, \
+                            mock.patch.object(mod.subprocess, "Popen") as mock_popen:
+                        rc = mod.main([])
+
+                    self.assertEqual(rc, 2)
+                    payload = json.loads(buf.getvalue().strip())
+                    self.assertFalse(payload.get("ok"))
+                    self.assertIn("CI=true and GITHUB_ACTIONS=true", payload.get("error", ""))
+                    mock_winreg.OpenKey.assert_not_called()
+                    mock_winreg.CreateKey.assert_not_called()
+                    mock_winreg.SetValueEx.assert_not_called()
+                    mock_winreg.DeleteValue.assert_not_called()
+                    self.assertEqual(mock_winreg.mock_calls, [])
+                    mock_run.assert_not_called()
+                    mock_popen.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -22,7 +22,12 @@ SHIMS_DIR = os.path.join(CI_DIR, "shims")
 if CI_DIR not in sys.path:
     sys.path.insert(0, CI_DIR)
 
-from common import redact_text, run_guard_selftest, write_evidence  # noqa: E402
+from common import (  # noqa: E402
+    redact_text,
+    require_fake_registry_or_ci,
+    run_guard_selftest,
+    write_evidence,
+)
 
 HKCU_SUBKEY = r"Environment"
 MANAGED_HKCU_KEYS = (
@@ -33,10 +38,6 @@ MANAGED_HKCU_KEYS = (
     "AGY_MCP_FATAL_PATTERNS",
     "AGY_GUARD_FORCE_JSON",
 )
-
-
-def is_disposable_ci_runner():
-    return os.environ.get("CI") == "true" and os.environ.get("GITHUB_ACTIONS") == "true"
 
 
 class RegistryScope:
@@ -108,9 +109,7 @@ def main(argv=None):
     parser.add_argument("--fake-registry", action="store_true")
     args = parser.parse_args(argv)
 
-    if not args.fake_registry and not is_disposable_ci_runner():
-        msg = "Refusing to mutate real HKCU registry outside CI (set CI=true and GITHUB_ACTIONS=true, or pass --fake-registry)."
-        print(json.dumps({"ok": False, "error": msg}))
+    if not require_fake_registry_or_ci(args.fake_registry):
         return 2
 
     tmp = tempfile.mkdtemp(prefix="ci-upgrade-")

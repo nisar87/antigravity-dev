@@ -12,6 +12,24 @@ import tempfile
 import time
 
 
+CI_REFUSAL_MSG = (
+    "Refusing to mutate real HKCU registry outside CI "
+    "(set CI=true and GITHUB_ACTIONS=true, or pass --fake-registry)."
+)
+
+
+def is_disposable_ci_runner():
+    return os.environ.get("CI") == "true" and os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def require_fake_registry_or_ci(fake_registry):
+    """Refuse real HKCU mutation outside GitHub Actions unless --fake-registry is set."""
+    if not fake_registry and not is_disposable_ci_runner():
+        print(json.dumps({"ok": False, "error": CI_REFUSAL_MSG}))
+        return False
+    return True
+
+
 def _redaction_pairs():
     pairs = []
     home = os.path.abspath(os.path.expanduser("~"))

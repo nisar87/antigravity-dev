@@ -21,7 +21,12 @@ SHIMS_DIR = os.path.join(CI_DIR, "shims")
 if CI_DIR not in sys.path:
     sys.path.insert(0, CI_DIR)
 
-from common import redact_text, write_evidence  # noqa: E402
+from common import (  # noqa: E402
+    is_disposable_ci_runner,
+    redact_text,
+    require_fake_registry_or_ci,
+    write_evidence,
+)
 
 HKCU_SUBKEY = r"Environment"
 MANAGED_KEYS = (
@@ -32,10 +37,6 @@ MANAGED_KEYS = (
     "AGY_MCP_FATAL_PATTERNS",
     "AGY_GUARD_FORCE_JSON",
 )
-
-
-def is_disposable_ci_runner():
-    return os.environ.get("CI") == "true" and os.environ.get("GITHUB_ACTIONS") == "true"
 
 
 def snapshot_real_hkcu():
@@ -77,6 +78,9 @@ def main(argv=None):
     parser.add_argument("--fake-registry", action="store_true")
     args = parser.parse_args(argv)
 
+    if not require_fake_registry_or_ci(args.fake_registry):
+        return 2
+
     saved_hkcu = snapshot_real_hkcu() if not args.fake_registry else {}
     tmp = tempfile.mkdtemp(prefix="ci-recovery-")
     try:
@@ -115,7 +119,7 @@ def main(argv=None):
         env["LOCALAPPDATA"] = iso_local
         env["CLAUDE_CONFIG_DIR"] = iso_cfg
 
-        use_fake_reg = args.fake_registry or not is_disposable_ci_runner()
+        use_fake_reg = bool(args.fake_registry)
         if use_fake_reg:
             reg_file = os.path.join(tmp, "fake-reg.json")
             with open(reg_file, "w", encoding="utf-8") as fh:

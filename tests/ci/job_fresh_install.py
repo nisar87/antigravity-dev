@@ -15,11 +15,13 @@ SHIMS_DIR = os.path.join(CI_DIR, "shims")
 if CI_DIR not in sys.path:
     sys.path.insert(0, CI_DIR)
 
-from common import redact_text, run_guard_selftest, write_evidence  # noqa: E402
-
-
-def is_disposable_ci_runner():
-    return os.environ.get("CI") == "true" and os.environ.get("GITHUB_ACTIONS") == "true"
+from common import (  # noqa: E402
+    is_disposable_ci_runner,
+    redact_text,
+    require_fake_registry_or_ci,
+    run_guard_selftest,
+    write_evidence,
+)
 
 
 def _which_win_cmd(name):
@@ -100,6 +102,9 @@ def main(argv=None):
     parser.add_argument("--fake-registry", action="store_true")
     args = parser.parse_args(argv)
 
+    if not require_fake_registry_or_ci(args.fake_registry):
+        return 2
+
     tmp = tempfile.mkdtemp(prefix="ci-fresh-")
     try:
         dist_dir = os.path.join(tmp, "dist")
@@ -141,7 +146,7 @@ def main(argv=None):
         env["LOCALAPPDATA"] = iso_local
         env["CLAUDE_CONFIG_DIR"] = iso_cfg
 
-        use_fake_reg = args.fake_registry or not is_disposable_ci_runner()
+        use_fake_reg = bool(args.fake_registry)
         if use_fake_reg:
             reg_file = os.path.join(tmp, "fake-reg.json")
             with open(reg_file, "w", encoding="utf-8") as fh:
