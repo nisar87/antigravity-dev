@@ -8,6 +8,10 @@ import subprocess
 import unittest
 
 import helpers as H
+import agyctl
+
+
+ELEVATED_SKIP_REASON = "ACL deny not enforceable for elevated administrator"
 
 
 class SimulatedConfigLockTests(unittest.TestCase):
@@ -15,6 +19,8 @@ class SimulatedConfigLockTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        if agyctl.is_elevated_admin():
+            raise unittest.SkipTest(ELEVATED_SKIP_REASON)
         cls.data = H.new_dir("lock-data")
         cls.env = H.ctl_env(cls.data, extra={"AGYCTL_PROCS_JSON": "[]"})
         f = H.LOCK_FIXTURE
@@ -80,6 +86,52 @@ class SimulatedConfigLockTests(unittest.TestCase):
         self.assertEqual(rc, 0, so)
         self.assertTrue(all("/reset" in c for c in d["elevated_commands"]))
         self.assertEqual(len(d["elevated_commands"]), 3)
+
+
+class ElevatedAdminConfigLockTests(unittest.TestCase):
+    """SIMULATED: lock-config, check-lock, and doctor report honestly when elevated admin."""
+
+    def setUp(self):
+        self.data = H.new_dir("elev-lock-data")
+        self.settings = os.path.join(self.data, "cfg", "settings.json")
+        os.makedirs(os.path.dirname(self.settings), exist_ok=True)
+        H.write_installed_plugins(os.path.dirname(self.settings))
+        self.env = H.ctl_env(self.data, self.settings, extra={
+            "AGYCTL_PROCS_JSON": "[]",
+            "AGYCTL_CSC": "",
+            "AGYCTL_TEST_ELEVATED": "1",
+        })
+        self.proj = H.make_project(with_config=True)
+
+    def tearDown(self):
+        H.rmtree(self.proj)
+        H.rmtree(self.data)
+
+    def test_elevated_admin_honest_reporting_and_doctor_warning(self):
+        rc, lc, so, _ = H.run_ctl_inproc(["lock-config", "--dry-run", self.proj], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertTrue(lc["elevated_admin"])
+        self.assertFalse(lc["effective_protection"])
+        self.assertIn("elevated administrator", lc["warning"])
+
+        rc, cl, so, _ = H.run_ctl_inproc(["check-lock", self.proj], self.env)
+        self.assertEqual(rc, 1, so)
+        self.assertTrue(cl["elevated_admin"])
+        self.assertFalse(cl["effective_protection"])
+        self.assertIn("elevated administrator", cl["warning"])
+
+        rc, _, so, _ = H.run_ctl_inproc(["setup"], self.env)
+        self.assertEqual(rc, 0, so)
+        rc, doc, so, _ = H.run_ctl_inproc(["doctor", "--fast", "--json"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertTrue(doc["ok"])
+        self.assertTrue(doc["checks"]["elevated_admin"])
+        self.assertTrue(any("elevated_admin" in w for w in doc["warnings"]))
+
+        rc_txt, _, so_txt, _ = H.run_ctl_inproc(["doctor", "--fast"], self.env)
+        self.assertEqual(rc_txt, 0, so_txt)
+        self.assertIn("Warning:", so_txt)
+        self.assertIn("elevated administrator", so_txt)
 
 
 if __name__ == "__main__":

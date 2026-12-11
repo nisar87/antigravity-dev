@@ -174,7 +174,7 @@ function Invoke-AntigravityDevInstall {
                 }
                 foreach ($spec in $missingWinget) {
                     Write-Host ("Installing {0} ({1} == {2})..." -f $spec.Name, $spec.Id, $spec.Version)
-                    & $wingetExe install --id $spec.Id --version $spec.Version --exact --source winget --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+                    & $wingetExe install --id $spec.Id --version $spec.Version --exact --source winget --silent --disable-interactivity --accept-package-agreements --accept-source-agreements | Out-Host
                     if ($LASTEXITCODE -ne 0) { throw ("winget install failed for {0} (rc={1})" -f $spec.Id, $LASTEXITCODE) }
                     if ($spec.Tool -eq "desktop") {
                         $dLoc = Test-ClaudeDesktopInstalled $wingetExe
@@ -193,7 +193,7 @@ function Invoke-AntigravityDevInstall {
             if ($claudeViaVendor) {
                 $tmpClaude = Join-Path $tmpDir "claude-install.ps1"
                 Get-VendorClaudeInstaller $tmpClaude
-                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmpClaude
+                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $tmpClaude | Out-Host
                 if ($LASTEXITCODE -ne 0) { throw ("Claude Code installer failed (rc={0})" -f $LASTEXITCODE) }
                 $claudeInfo = Test-WorkingTool "claude"
                 if (-not $claudeInfo) { throw "claude executable not found after installation." }
@@ -221,10 +221,10 @@ function Invoke-AntigravityDevInstall {
             $ctlArgs = @("-B", $agyctlPath, "install", "--yes-consented", "--tag", $PluginTag, "--marketplace-source", $repoExtracted, "--plugin-root", $pluginRoot)
             if ($isUpgrade) { $ctlArgs += "--upgrade" }
             if ($InstallDir) { $env:AGYCTL_DATA_DIR = $InstallDir; $ctlArgs += @("--data-dir", $InstallDir) }
-            & $pyExe @ctlArgs
+            & $pyExe @ctlArgs | Out-Host
             if ($LASTEXITCODE -ne 0) { return $LASTEXITCODE }
             $drArgs = @("-B", $agyctlPath, "desktop-restart"); if ($InstallDir) { $drArgs += @("--data-dir", $InstallDir) }
-            & $pyExe @drArgs
+            & $pyExe @drArgs | Out-Host
             Write-Host "Installation complete. Launch anytime with 'antigravity-dev' or 'Antigravity Dev' in the Start Menu."
             return 0
         } finally {
@@ -237,5 +237,6 @@ function Invoke-AntigravityDevInstall {
 }
 
 $rc = Invoke-AntigravityDevInstall -Yes:$Yes -DryRun:$DryRun -InstallDir:$InstallDir -Tag:$Tag -ArchivePath:$ArchivePath
+if ($rc -is [array]) { $rc = [int]$rc[-1] } else { $rc = [int]$rc }
 $global:LASTEXITCODE = $rc
 if ($PSCommandPath -and $MyInvocation.InvocationName -ne ".") { exit $rc }

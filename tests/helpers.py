@@ -30,6 +30,8 @@ PLUGIN_ROOT = os.path.join(REPO_ROOT, "plugins", "antigravity-dev")
 AGYCTL = os.path.join(PLUGIN_ROOT, "tools", "agyctl.py")
 GUARD = os.path.join(PLUGIN_ROOT, "tools", "agy-guard.exe")
 MOCK = os.path.join(REPO_ROOT, "tests", "mock_agy.py")
+FAKE_TOOL = os.path.join(REPO_ROOT, "tests", "fake_tool.py")
+SHIM_CLAUDE = os.path.join(REPO_ROOT, "tests", "ci", "shims", "claude_shim.py")
 TEST_ROOT = os.path.join(
     os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".antigravity-dev", "test"
 )
@@ -95,12 +97,55 @@ def clean_env(extra=None):
     return env
 
 
+def write_installed_plugins(cfg_dir, include_antigravity_dev=True):
+    """Write a minimal installed_plugins.json fixture with agent-delegation (and optionally antigravity-dev)."""
+    plugins_dir = os.path.join(cfg_dir, "plugins")
+    os.makedirs(plugins_dir, exist_ok=True)
+    plugins = {
+        "agent-delegation@agent-delegation-mcp": [
+            {
+                "scope": "user",
+                "version": "1.13.2",
+                "installedAt": "2026-12-11T00:00:00Z",
+                "auto": True,
+            }
+        ]
+    }
+    if include_antigravity_dev:
+        plugin_ver = "0.9.0"
+        pj_path = os.path.join(PLUGIN_ROOT, ".claude-plugin", "plugin.json")
+        if os.path.isfile(pj_path):
+            try:
+                with open(pj_path, "r", encoding="utf-8") as pfh:
+                    plugin_ver = str(json.load(pfh).get("version") or plugin_ver)
+            except (OSError, ValueError):
+                pass
+        plugins["antigravity-dev@antigravity-dev"] = [
+            {
+                "scope": "user",
+                "version": plugin_ver,
+                "installPath": PLUGIN_ROOT,
+                "installedAt": "2026-12-11T00:00:00Z",
+            }
+        ]
+    ip_path = os.path.join(plugins_dir, "installed_plugins.json")
+    with open(ip_path, "w", encoding="utf-8") as fh:
+        json.dump({"version": 2, "plugins": plugins}, fh, indent=2)
+    return ip_path
+
+
 def ctl_env(data_dir, settings=None, extra=None):
     env = _clean_base_env()
     env["AGYCTL_TEST"] = "1"
     env["AGYCTL_DATA_DIR"] = data_dir
     env["AGYCTL_SETTINGS"] = settings or os.path.join(data_dir, "settings.json")
+    env["CLAUDE_CONFIG_DIR"] = os.path.dirname(env["AGYCTL_SETTINGS"])
+    env["AGYCTL_PYTHON"] = sys.executable
+    env["AGYCTL_GIT"] = shutil.which("git") or FAKE_TOOL
+    env["AGYCTL_UV"] = FAKE_TOOL
     env["AGYCTL_AGY"] = MOCK
+    env["AGYCTL_CLAUDE"] = SHIM_CLAUDE
+    env["AGYCTL_NO_REGISTRY_PATH"] = "1"
     env["AGYCTL_RUNS_DIR"] = os.path.join(data_dir, "runs")
     env["AGYCTL_USAGE_RETRY_DELAYS"] = "0,0"
     env["AGYCTL_FAKE_REG_JSON"] = json.dumps({"hkcu": {}, "hklm": {}})

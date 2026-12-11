@@ -27,6 +27,7 @@ class SimulatedO3FixHooksAndEnvTests(unittest.TestCase):
             json.dump({"hkcu": {}, "hklm": {}}, fh)
         with open(self.settings, "w", encoding="utf-8") as fh:
             json.dump({"extraKnownMarketplaces": {"agent-delegation-mcp": {}}}, fh)
+        H.write_installed_plugins(self.cfg)
 
         self.env = H.ctl_env(self.data, settings=self.settings, extra={
             "CLAUDE_CONFIG_DIR": self.cfg,

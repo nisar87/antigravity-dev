@@ -284,6 +284,7 @@ class SimulatedO2aReliabilityTests(unittest.TestCase):
         self.assertTrue(res.get("stdout_growing"))
 
     def test_aud_o1_01_effective_env_and_no_restart_loop(self):
+        H.write_installed_plugins(self.data)
         rc, _, so, _ = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0, so)
         with open(os.path.join(self.data, "settings.json"), "r+", encoding="utf-8") as fh:

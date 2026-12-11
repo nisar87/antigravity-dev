@@ -145,17 +145,19 @@ def main(argv=None):
         iso_data = os.path.join(iso_home, ".antigravity-dev")
         shim_logs = os.path.join(tmp, "shim-logs")
         shim_state = os.path.join(tmp, "shim-state")
-        for d in (iso_home, iso_appdata, iso_local, iso_cfg, iso_data, shim_logs, shim_state):
+        winget_bin = os.path.join(tmp, "winget-bin")
+        for d in (iso_home, iso_appdata, iso_local, iso_cfg, iso_data, shim_logs, shim_state, winget_bin):
             os.makedirs(d, exist_ok=True)
 
         env = os.environ.copy()
         for k in list(env.keys()):
             if k == "CLAUDECODE" or k.startswith(("AGY_", "AGYCTL_", "AGYINST_", "MCP_", "CLAUDE", "AGENT_MCP_")):
                 env.pop(k, None)
-        env["PATH"] = SHIMS_DIR + os.pathsep + env.get("PATH", "")
+        env["PATH"] = SHIMS_DIR + os.pathsep + winget_bin + os.pathsep + env.get("PATH", "")
         env["AGY_CI_PYTHON"] = sys.executable
         env["AGY_CI_SHIM_LOG_DIR"] = shim_logs
         env["AGY_CI_SHIM_STATE_DIR"] = shim_state
+        env["AGY_CI_WINGET_BIN_DIR"] = winget_bin
         env["USERPROFILE"] = iso_home
         env["APPDATA"] = iso_appdata
         env["LOCALAPPDATA"] = iso_local
@@ -277,10 +279,13 @@ def main(argv=None):
             shutil.rmtree(cache_090)
 
         launcher_cmd = os.path.join(iso_data, "bin", "antigravity-dev.cmd")
-        p_rb = subprocess.run(
-            ["cmd.exe", "/c", launcher_cmd, "uninstall", "--restore"],
-            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False,
-        )
+        if os.path.isfile(launcher_cmd):
+            p_rb = subprocess.run(
+                ["cmd.exe", "/c", launcher_cmd, "uninstall", "--restore"],
+                env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False,
+            )
+        else:
+            p_rb = subprocess.CompletedProcess([], 1, "", f"launcher missing: {launcher_cmd}")
         rb_json = json.loads(p_rb.stdout) if p_rb.stdout.strip().startswith("{") else {}
 
         post_restore_settings_bytes = open(settings_path, "rb").read() if os.path.isfile(settings_path) else b""

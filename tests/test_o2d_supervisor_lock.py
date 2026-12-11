@@ -59,6 +59,7 @@ class SimulatedO2dSupervisorLockTests(unittest.TestCase):
         with open(self.reg_file, "w", encoding="utf-8") as fh:
             json.dump({"hkcu": {}, "hklm": {}}, fh)
         self.settings = os.path.join(self.cfg, "settings.json")
+        H.write_installed_plugins(self.cfg)
         self.env = H.ctl_env(self.data, settings=self.settings, extra={
             "CLAUDE_CONFIG_DIR": self.cfg,
             "AGYCTL_START_MENU_DIR": self.sm,
@@ -531,6 +532,20 @@ class SimulatedO2dSupervisorLockTests(unittest.TestCase):
             q_link = urllib.parse.parse_qs(p_link.query)
             self.assertEqual(q_link["folder"], [os.path.abspath(proj)])
             self.assertEqual(q_link["prompt"], [clips[0]])
+
+            # Desktop not installed: clear user message, no path/traceback error
+            lines.clear()
+            rc_nd = launcher.run_launcher(
+                [proj],
+                cwd=self.root,
+                output_fn=lines.append,
+                procs_fn=lambda: [],
+                app_id_fn=lambda: None,
+            )
+            self.assertEqual(rc_nd, 1, "\n".join(lines))
+            nd_text = "\n".join(lines)
+            self.assertIn("Claude Desktop was not found", nd_text)
+            self.assertNotIn("cannot find the path specified", nd_text.lower())
         finally:
             os.environ.clear()
             os.environ.update(old_env)

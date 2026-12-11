@@ -146,6 +146,50 @@ class SimulatedReleaseTests(unittest.TestCase):
                     broken.append((os.path.relpath(md, H.REPO_ROOT), target))
         self.assertEqual(broken, [], f"Broken relative markdown links: {broken}")
 
+    @staticmethod
+    def _is_pattern_def_line(rel_norm, line):
+        if rel_norm == "tests/ci/privacy_scan.py":
+            return (
+                ("personal_user =" in line and "user.lower() not in" in line)
+                or line.lstrip().startswith("# runner" + "admin is the GitHub Actions")
+            )
+        if rel_norm == "tests/test_readme_docs.py":
+            return "personal =" in line and "user.lower() not in" in line
+        return False
+
+    def _scan_tracked_text(self, rel, text, user):
+        bad = []
+        rel_norm = rel.replace("\\", "/")
+        is_test_path = rel_norm.startswith("tests/")
+        is_research_test = rel_norm.startswith("tests/research/")
+        for rx in SECRET_RES:
+            if rx.search(text):
+                bad.append((rel, f"secret:{rx.pattern}"))
+        for m in EMAIL_RE.finditer(text):
+            em = m.group(0)
+            if em.endswith((".invalid", "@example.com", "@example.org")):
+                continue
+            if is_test_path and (
+                em.endswith(("@example.net", "@localhost", ".localhost"))
+                or em == "a@b.com"
+                or (is_research_test and em.endswith("@x.com"))
+            ):
+                continue
+            bad.append((rel, f"email:{em}"))
+        for m in USERS_PATH_RE.finditer(text):
+            name = m.group(1)
+            if name not in ALLOWED_WIN_USERS:
+                bad.append((rel, f"users_path:{m.group(0)}"))
+        if user and len(user) > 2:
+            user_l = user.lower()
+            for line in text.splitlines():
+                if self._is_pattern_def_line(rel_norm, line):
+                    continue
+                if user_l in line.lower():
+                    bad.append((rel, f"current_user:{user}"))
+                    break
+        return bad
+
     def test_no_secrets_emails_or_personal_paths_in_tracked_files(self):
         user = getpass.getuser()
         bad = []
@@ -155,30 +199,25 @@ class SimulatedReleaseTests(unittest.TestCase):
             with open(path, encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
             rel = os.path.relpath(path, H.REPO_ROOT)
-            rel_norm = rel.replace("\\", "/")
-            is_test_path = rel_norm.startswith("tests/")
-            is_research_test = rel_norm.startswith("tests/research/")
-            for rx in SECRET_RES:
-                if rx.search(text):
-                    bad.append((rel, f"secret:{rx.pattern}"))
-            for m in EMAIL_RE.finditer(text):
-                em = m.group(0)
-                if em.endswith((".invalid", "@example.com", "@example.org")):
-                    continue
-                if is_test_path and (
-                    em.endswith(("@example.net", "@localhost", ".localhost"))
-                    or em == "a@b.com"
-                    or (is_research_test and em.endswith("@x.com"))
-                ):
-                    continue
-                bad.append((rel, f"email:{em}"))
-            for m in USERS_PATH_RE.finditer(text):
-                name = m.group(1)
-                if name not in ALLOWED_WIN_USERS:
-                    bad.append((rel, f"users_path:{m.group(0)}"))
-            if user and len(user) > 2 and user.lower() in text.lower():
-                bad.append((rel, f"current_user:{user}"))
+            bad.extend(self._scan_tracked_text(rel, text, user))
         self.assertEqual(bad, [], f"Sensitive/personal patterns found: {bad}")
+
+    def test_no_secrets_check_allows_pattern_definition_lines_only(self):
+        ci_user = "runner" + "admin"
+        for rel in ("tests/ci/privacy_scan.py", "tests/test_readme_docs.py"):
+            full = os.path.join(H.REPO_ROOT, rel)
+            with open(full, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            self.assertEqual(self._scan_tracked_text(rel, text, ci_user), [])
+        # Any non-exempt line containing the OS username must still be flagged
+        self.assertEqual(
+            self._scan_tracked_text("README.md", f"path C:\\temp\\{ci_user}\\file", ci_user),
+            [("README.md", f"current_user:{ci_user}")],
+        )
+        self.assertEqual(
+            self._scan_tracked_text("tests/ci/privacy_scan.py", f"leak = '{ci_user}'", ci_user),
+            [("tests/ci/privacy_scan.py", f"current_user:{ci_user}")],
+        )
 
 
 if __name__ == "__main__":

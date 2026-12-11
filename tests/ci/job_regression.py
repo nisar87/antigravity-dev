@@ -23,9 +23,14 @@ def main(argv=None):
     os.makedirs(args.evidence_dir, exist_ok=True)
     raw_json = os.path.join(args.evidence_dir, "raw-timing.json")
     runner = os.path.join(REPO_ROOT, "tests", "run_tests.py")
+    env = os.environ.copy()
+    for k in list(env.keys()):
+        if k == "CLAUDECODE" or k.startswith(("AGY_", "AGYCTL_", "AGYINST_", "MCP_", "CLAUDE", "AGENT_MCP_")):
+            env.pop(k, None)
     p = subprocess.run(
         [sys.executable, "-B", runner, "--full", "--json", raw_json],
         cwd=REPO_ROOT,
+        env=env,
         check=False,
     )
     timing = {}

@@ -103,17 +103,19 @@ def main(argv=None):
         iso_data = os.path.join(iso_home, ".antigravity-dev")
         shim_logs = os.path.join(tmp, "shim-logs")
         shim_state = os.path.join(tmp, "shim-state")
-        for d in (iso_home, iso_appdata, iso_local, iso_cfg, iso_data, shim_logs, shim_state):
+        winget_bin = os.path.join(tmp, "winget-bin")
+        for d in (iso_home, iso_appdata, iso_local, iso_cfg, iso_data, shim_logs, shim_state, winget_bin):
             os.makedirs(d, exist_ok=True)
 
         env = os.environ.copy()
         for k in list(env.keys()):
             if k == "CLAUDECODE" or k.startswith(("AGY_", "AGYCTL_", "AGYINST_", "MCP_", "CLAUDE", "AGENT_MCP_")):
                 env.pop(k, None)
-        env["PATH"] = SHIMS_DIR + os.pathsep + env.get("PATH", "")
+        env["PATH"] = SHIMS_DIR + os.pathsep + winget_bin + os.pathsep + env.get("PATH", "")
         env["AGY_CI_PYTHON"] = sys.executable
         env["AGY_CI_SHIM_LOG_DIR"] = shim_logs
         env["AGY_CI_SHIM_STATE_DIR"] = shim_state
+        env["AGY_CI_WINGET_BIN_DIR"] = winget_bin
         env["USERPROFILE"] = iso_home
         env["APPDATA"] = iso_appdata
         env["LOCALAPPDATA"] = iso_local
@@ -180,7 +182,8 @@ def main(argv=None):
         rerun_ok = p_rerun.returncode == 0 and j_after_rerun.get("state") == "completed"
 
         # Resolve installed plugin agyctl.py (same copy used by hooks and launcher)
-        ip_json = json.load(open(os.path.join(iso_cfg, "plugins", "installed_plugins.json"), "r", encoding="utf-8"))
+        ip_path = os.path.join(iso_cfg, "plugins", "installed_plugins.json")
+        ip_json = json.load(open(ip_path, "r", encoding="utf-8")) if os.path.isfile(ip_path) else {}
         plug_ent = ((ip_json.get("plugins") or {}).get("antigravity-dev@antigravity-dev") or [{}])[0]
         agyctl_bin = os.path.join(plug_ent.get("installPath") or "", "tools", "agyctl.py")
         if not os.path.isfile(agyctl_bin):

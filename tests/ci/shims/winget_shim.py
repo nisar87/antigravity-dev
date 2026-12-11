@@ -44,9 +44,78 @@ def _opt(args, flag):
     return ""
 
 
+SHIMS_DIR = os.path.dirname(os.path.abspath(__file__))
+
+PUBLISHERS = {
+    "Python.Python.3.12": ("Python Software Foundation", "3.12.10"),
+    "Git.Git": ("The Git Development Community", "2.56.1"),
+    "astral-sh.uv": ("Astral Software Inc.", "0.13.14"),
+    "Google.AntigravityCLI": ("Google LLC", "1.5.27"),
+    "Anthropic.ClaudeCode": ("Anthropic, PBC", "2.1.332"),
+    "Anthropic.Claude": ("Anthropic, PBC", "18.57950.2"),
+}
+
+
+def _materialize_tool_shim(wid, ver):
+    bin_dir = os.environ.get("AGY_CI_WINGET_BIN_DIR", "").strip()
+    if not bin_dir:
+        return
+    os.makedirs(bin_dir, exist_ok=True)
+    if wid == "astral-sh.uv":
+        body = f"@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo uv {ver}\r\n  exit /b 0\r\n)\r\nexit /b 0\r\n"
+        with open(os.path.join(bin_dir, "uv.cmd"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(body)
+    elif wid == "Google.AntigravityCLI":
+        shim = os.path.join(SHIMS_DIR, "agy_shim.py")
+        body = (
+            "@echo off\r\nsetlocal\r\n"
+            "if defined AGY_CI_PYTHON (\r\n"
+            f"  \"%AGY_CI_PYTHON%\" -B \"{shim}\" %*\r\n"
+            ") else (\r\n"
+            f"  python -B \"{shim}\" %*\r\n"
+            ")\r\nexit /b %ERRORLEVEL%\r\n"
+        )
+        with open(os.path.join(bin_dir, "agy.cmd"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(body)
+    elif wid == "Anthropic.ClaudeCode":
+        shim = os.path.join(SHIMS_DIR, "claude_shim.py")
+        body = (
+            "@echo off\r\nsetlocal\r\n"
+            "if defined AGY_CI_PYTHON (\r\n"
+            f"  \"%AGY_CI_PYTHON%\" -B \"{shim}\" %*\r\n"
+            ") else (\r\n"
+            f"  python -B \"{shim}\" %*\r\n"
+            ")\r\nexit /b %ERRORLEVEL%\r\n"
+        )
+        with open(os.path.join(bin_dir, "claude.cmd"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(body)
+    elif wid == "Python.Python.3.12":
+        body = (
+            "@echo off\r\nsetlocal\r\n"
+            "if defined AGY_CI_PYTHON (\r\n"
+            "  \"%AGY_CI_PYTHON%\" %*\r\n"
+            ") else (\r\n"
+            "  python %*\r\n"
+            ")\r\nexit /b %ERRORLEVEL%\r\n"
+        )
+        with open(os.path.join(bin_dir, "python.cmd"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(body)
+    elif wid == "Git.Git":
+        body = f"@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo git version {ver}.windows.1\r\n  exit /b 0\r\n)\r\nexit /b 0\r\n"
+        with open(os.path.join(bin_dir, "git.cmd"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(body)
+
+
 def main():
     args = sys.argv[1:]
     _log(args)
+
+    if args[:1] == ["show"]:
+        wid = _opt(args, "--id")
+        pub, default_ver = PUBLISHERS.get(wid, ("Unknown", "1.0.0"))
+        pub = os.environ.get("FAKE_WINGET_PUBLISHER") or pub
+        print(f"Found {wid} [{wid}]\nVersion: {default_ver}\nPublisher: {pub}\nDescription: ci-shim")
+        return 0
 
     if args[:1] == ["list"]:
         wid = _opt(args, "--id")
@@ -58,13 +127,14 @@ def main():
 
     if args[:1] == ["install"]:
         wid = _opt(args, "--id")
-        ver = _opt(args, "--version") or "latest"
+        ver = _opt(args, "--version") or PUBLISHERS.get(wid, ("", "latest"))[1]
         if not wid:
             print("winget shim: missing --id", file=sys.stderr)
             return 1
         inst = _load_installed()
         inst[wid] = ver
         _save_installed(inst)
+        _materialize_tool_shim(wid, ver)
         print(f"Successfully installed {wid} ({ver})")
         return 0
 

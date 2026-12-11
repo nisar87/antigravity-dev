@@ -200,6 +200,7 @@ class SimulatedSetupTests(unittest.TestCase):
         self.assertEqual(rc, 0, "other pools are not blocked")
 
     def test_doctor_and_ensure_actions(self):
+        H.write_installed_plugins(os.path.dirname(self.settings))
         rc, d, so, _ = H.run_ctl_inproc(["doctor", "--fast", "--json"], self.env)
         self.assertIn("setup_needed", d["problems"])
         rc, d, so, _ = H.run_ctl_inproc(["ensure"], self.env)
@@ -974,6 +975,8 @@ class RealAgyReadOnlyTests(unittest.TestCase):
         H.rmtree(self.data)
 
     def test_real_agy_usage_and_select(self):
+        if not shutil.which("agy"):
+            self.skipTest("agy not found on PATH (real-environment test)")
         rc, u, so, se = H.run_ctl(["usage", "--json"], self.env, timeout=180)
         self.assertEqual(rc, 0, (so, se))
         self.assertEqual(u["status"], "known", u)
@@ -1186,6 +1189,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
     def setUp(self):
         self.data = H.new_dir("it21data")
         self.settings = os.path.join(self.data, "cfg", "settings.json")
+        H.write_installed_plugins(os.path.dirname(self.settings))
         self.env = H.ctl_env(self.data, self.settings, {
             "AGYCTL_FAKE_REG_JSON": os.path.join(self.data, "fake-reg.json"),
             "AGYCTL_PROCS_JSON": "[]",
@@ -1490,6 +1494,7 @@ class SimulatedIteration22Tests(unittest.TestCase):
     def setUp(self):
         self.data = H.new_dir("it22_data")
         self.settings = os.path.join(self.data, "settings.json")
+        H.write_installed_plugins(self.data)
         self.env = H.ctl_env(self.data, self.settings)
         self.env["AGYCTL_FAKE_REG_JSON"] = os.path.join(self.data, "fake_reg.json")
         self.env["AGYCTL_PROCS_JSON"] = "[]"

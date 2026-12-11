@@ -41,6 +41,42 @@ def _is_windows():
     return sys.platform == "win32"
 
 
+def is_elevated_admin():
+    """Return True if the current process has elevated administrator privileges on Windows."""
+    if _is_test_mode():
+        override = os.environ.get("AGYCTL_TEST_ELEVATED", "").strip()
+        if override in ("0", "1"):
+            return override == "1"
+    if not _is_windows():
+        return False
+    try:
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        a32 = ctypes.windll.advapi32
+        s32 = ctypes.windll.shell32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        a32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        a32.OpenProcessToken.restype = wintypes.BOOL
+        a32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ]
+        a32.GetTokenInformation.restype = wintypes.BOOL
+        is_admin = bool(s32.IsUserAnAdmin())
+        h_tok = wintypes.HANDLE()
+        elevated = False
+        if a32.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(h_tok)):
+            try:
+                elev = wintypes.DWORD(0)
+                ret_len = wintypes.DWORD(0)
+                if a32.GetTokenInformation(h_tok, 20, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(ret_len)):
+                    elevated = bool(elev.value)
+            finally:
+                k32.CloseHandle(h_tok)
+        return elevated or is_admin
+    except Exception:
+        return False
+
+
 def parse_iso_utc(value):
     if not value or not isinstance(value, str):
         return None
@@ -4170,14 +4206,7 @@ def _restore_from_journal(args, journal, jpath, active_data, sp):
                 res["guard_remove_error"] = str(exc)
         res["guard_removed"] = redact_home(gdst)
 
-    # 4. Launcher and shortcuts restore/remove
-    lstep = steps_by_name.get("launcher_shortcut")
-    if lstep and not dry_run:
-        l_errs = _rollback_launcher_shortcut(args, lstep)
-        if l_errs:
-            res["launcher_restore_errors"] = l_errs
-
-    # 5. Setup manifest restore
+    # 4. Setup manifest restore
     mp = os.path.join(active_data, "setup-manifest.json")
     if prev and "manifest_existed" in prev:
         if prev.get("manifest_existed") and prev.get("manifest_backup") and os.path.isfile(prev["manifest_backup"]):
@@ -4196,7 +4225,7 @@ def _restore_from_journal(args, journal, jpath, active_data, sp):
                     _restore_file_from_backup(mpre.get("manifest_backup"), mp, not mpre.get("manifest_existed"))
                 break
 
-    # 6. Previous version / plugin & marketplace restore
+    # 5. Previous version / plugin & marketplace restore
     cfg_dir = os.path.dirname(sp)
     km_path = os.path.join(cfg_dir, "plugins", "known_marketplaces.json")
     ip_path = os.path.join(cfg_dir, "plugins", "installed_plugins.json")
@@ -4255,6 +4284,13 @@ def _restore_from_journal(args, journal, jpath, active_data, sp):
                 _rollback_plugin_install(args, steps_by_name["plugin_install"])
             if "marketplaces_add" in steps_by_name:
                 _rollback_marketplaces_add(args, steps_by_name["marketplaces_add"])
+
+    # 6. Launcher and shortcuts restore/remove LAST (so uninstall --restore never removes its own launcher mid-flight)
+    lstep = steps_by_name.get("launcher_shortcut")
+    if lstep and not dry_run:
+        l_errs = _rollback_launcher_shortcut(args, lstep)
+        if l_errs:
+            res["launcher_restore_errors"] = l_errs
 
     if not dry_run and os.path.isfile(jpath):
         try:
@@ -4977,6 +5013,7 @@ def doctor_report(args, fast):
     }
     checks["desktop"] = get_desktop_status(args)
     checks["unresolved_incidents"] = len(list_unresolved_incidents(args))
+    checks["elevated_admin"] = is_elevated_admin()
     return checks
 
 
@@ -5005,6 +5042,9 @@ def _doctor_summary_lines(report):
     if c.get("journal", {}).get("exists"):
         j = c["journal"]
         lines.append("Install journal: state={}{}".format(j["state"], " ({})".format(j["error"]) if j.get("error") else ""))
+    if report.get("warnings"):
+        for w in report["warnings"]:
+            lines.append("Warning: " + w)
     if report.get("problems"):
         lines.append("Problems: " + ", ".join(report["problems"]))
         lines.append("Next step: run `agyctl.py repair` (or `agyctl.py install --yes-consented`).")
@@ -5037,7 +5077,12 @@ def cmd_doctor(args):
         problems.append("env_conflicts")
     if c.get("unresolved_incidents"):
         problems.append("unresolved_incidents")
-    payload = {"ok": not problems, "problems": problems, "checks": c}
+    warnings = []
+    if c.get("elevated_admin"):
+        warnings.append(
+            "elevated_admin: running as elevated administrator; NTFS config-lock deny ACLs are not enforced against elevated processes"
+        )
+    payload = {"ok": not problems, "problems": problems, "warnings": warnings, "checks": c}
     rc = 0 if not problems else 1
     if getattr(args, "json", False):
         return out(payload, rc)
@@ -7239,10 +7284,12 @@ def _execute_project_tests(args, proj, st, cmdline, timeout=600, allow_pipe=Fals
                 "remove shell pipes or redirection from the test command (or pass --allow-pipe if intentional).",
             )
     t0 = time.monotonic()
+    test_env = os.environ.copy()
+    test_env["PYTHONDONTWRITEBYTECODE"] = "1"
     with tempfile.TemporaryFile() as tf:
         p = subprocess.Popen(
             cmdline, cwd=proj, shell=True, stdout=tf, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, creationflags=0x00000200,
+            stdin=subprocess.DEVNULL, env=test_env, creationflags=0x00000200,
         )
         timed_out = False
         try:
@@ -8576,8 +8623,13 @@ def cmd_lock_config(args):
         return out({"ok": False, "error": "nothing to lock (no .claude/ or CLAUDE.md)"}, 2)
     already = [p for p in d0 + f0 if acl_state(p, sid)["locked"]]
     cmds = lock_commands(proj, sid, skip=already)
+    elevated = is_elevated_admin()
     res = {"project": proj, "already_locked": already, "commands": [" ".join(c) for c in cmds],
-           "dry_run": bool(args.dry_run)}
+           "dry_run": bool(args.dry_run), "elevated_admin": elevated, "effective_protection": not elevated}
+    if elevated:
+        res["warning"] = (
+            "Current process is an elevated administrator; NTFS ACL deny ACEs are not enforced against elevated administrator processes."
+        )
     if args.dry_run:
         return out(res)
     results = []
@@ -8591,6 +8643,7 @@ def cmd_lock_config(args):
         st["config_locked_utc"] = iso(now_utc())
         save_state(args, proj, st)
     res["ok"] = all(r["rc"] == 0 for r in results)
+    res["effective_protection"] = bool(res["ok"]) and not elevated
     res["unlock"] = "agyctl unlock-config <dir> (needs UAC elevation)"
     return out(res, 0 if res["ok"] else 1)
 
@@ -8601,7 +8654,19 @@ def cmd_check_lock(args):
     dirs, files = lock_targets(proj)
     items = [acl_state(p, sid) for p in dirs + files]
     locked = bool(items) and all(i["locked"] for i in items)
-    res = {"project": proj, "locked": locked, "items": items, "protected_hashes": protected_hashes(proj)}
+    elevated = is_elevated_admin()
+    res = {
+        "project": proj,
+        "locked": locked,
+        "elevated_admin": elevated,
+        "effective_protection": bool(locked) and not elevated,
+        "items": items,
+        "protected_hashes": protected_hashes(proj),
+    }
+    if elevated:
+        res["warning"] = (
+            "Current process is an elevated administrator; NTFS ACL deny ACEs are not enforced against elevated administrator processes."
+        )
     if args.probe:
         res["probe"] = lock_probe(proj)
     return out(res, 0 if locked else 1)

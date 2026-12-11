@@ -87,11 +87,13 @@ class SimulatedCIHarnessTests(unittest.TestCase):
         with open(os.path.join(mkt, "plugins", "antigravity-dev", ".claude-plugin", "plugin.json"), "w", encoding="utf-8") as fh:
             json.dump({"name": "antigravity-dev", "version": "0.9.0"}, fh)
 
+        winget_bin = os.path.join(self.tmp, "winget-bin")
         env = H.clean_env({
-            "PATH": shims + os.pathsep + os.environ.get("PATH", ""),
+            "PATH": shims + os.pathsep + winget_bin + os.pathsep + os.environ.get("PATH", ""),
             "AGY_CI_PYTHON": sys.executable,
             "AGY_CI_SHIM_LOG_DIR": logs,
             "AGY_CI_SHIM_STATE_DIR": state,
+            "AGY_CI_WINGET_BIN_DIR": winget_bin,
             "CLAUDE_CONFIG_DIR": cfg,
         })
 
@@ -105,10 +107,19 @@ class SimulatedCIHarnessTests(unittest.TestCase):
 
         p_w1 = subprocess.run(["cmd.exe", "/c", os.path.join(shims, "winget.cmd"), "list", "--id", "Anthropic.Claude"], env=env, capture_output=True, text=True, check=False)
         self.assertNotEqual(p_w1.returncode, 0)
+        p_ws = subprocess.run(["cmd.exe", "/c", os.path.join(shims, "winget.cmd"), "show", "--id", "astral-sh.uv"], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(p_ws.returncode, 0)
+        self.assertIn("Astral Software", p_ws.stdout)
         p_w2 = subprocess.run(["cmd.exe", "/c", os.path.join(shims, "winget.cmd"), "install", "--id", "Anthropic.Claude", "--version", "18.57950.2"], env=env, capture_output=True, text=True, check=False)
         self.assertEqual(p_w2.returncode, 0)
         p_w3 = subprocess.run(["cmd.exe", "/c", os.path.join(shims, "winget.cmd"), "list", "--id", "Anthropic.Claude"], env=env, capture_output=True, text=True, check=False)
         self.assertEqual(p_w3.returncode, 0)
+        p_wuv = subprocess.run(["cmd.exe", "/c", os.path.join(shims, "winget.cmd"), "install", "--id", "astral-sh.uv", "--version", "0.13.14"], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(p_wuv.returncode, 0)
+        self.assertTrue(os.path.isfile(os.path.join(winget_bin, "uv.cmd")))
+        p_uv = subprocess.run(["cmd.exe", "/c", os.path.join(winget_bin, "uv.cmd"), "--version"], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(p_uv.returncode, 0)
+        self.assertIn("uv 0.13.14", p_uv.stdout)
 
         p_c1 = subprocess.run(["cmd.exe", "/c", os.path.join(shims, "claude.cmd"), "plugin", "marketplace", "add", mkt], env=env, capture_output=True, text=True, check=False)
         self.assertEqual(p_c1.returncode, 0, p_c1.stderr)
