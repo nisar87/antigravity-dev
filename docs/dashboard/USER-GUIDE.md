@@ -1,6 +1,6 @@
 # antigravity-dev Telemetry Dashboard User Guide
 
-Local, zero-AI, read-only engineering telemetry dashboard for `antigravity-dev` (`v0.11`).
+Local, zero-AI, read-only engineering telemetry dashboard for `antigravity-dev` (`v0.11.0-rc1`).
 
 ## How to Open
 
@@ -26,6 +26,7 @@ Key options:
 - `--refresh-cooldown 5` (minimum seconds between `/api/refresh` runs)
 - `--no-browser` (prints the one-time launch URL without opening a browser)
 - `--db <path>` / `--data-dir <dir>` (override SQLite database or plugin data directory)
+- `--transcript-root <dir>` / `--project <dir>` / `--runs-dir <dir>` / `--guard-runs-dir <dir>` / `--evidence-dir <dir>` (override ingestion/evidence sources)
 
 ### 3. Optional Start-Menu Shortcut (Windows, No Admin)
 
@@ -37,22 +38,25 @@ It invokes `antigravity-dev.cmd dashboard` via PowerShell `WScript.Shell` (no ad
 
 ## What Each View Means
 
-1. **Overview (`#overview`)**: Supervised project summary, global Claude vs. `agy` token KPIs (thinking tokens kept separate), dispatch counts (utility calls excluded), security flags, guard/wrapper disagreements, ingest errors, separate output vs. cache-read charts, and latest account-wide quota gauges.
-2. **Projects (`#projects`)**: Project inventory with disambiguated display names (`name (<hash6>)` on basename collisions) and `"Show empty projects"` toggle (hidden by default).
-3. **Project detail (`#project/<id>`)**: Per-project iterations, tasks, findings, test runs, interventions, sessions, and dispatch timeline.
-4. **Live (`#live`)**: Currently active guarded dispatches, recent phase events, and open alerts.
-5. **Tokens (`#tokens`)**: Deduplicated Claude response tokens (`input`, `output`, `thinking` included in output, `cache_read`, `cache_write_5m`, `cache_write_1h`) alongside `agy` tokens (`input`, `output`, `thinking` separate) grouped by project, model, phase, or iteration.
-6. **Models (`#models`)**: Quality-gate-first model comparison tables and charts across `model`, `language`, `category`, `project`, and `plugin_version` within size bands (`S / M / L`), full-cycle task cost breakdown, and suggestions-only adaptive policy advice (`docs/dashboard/model-policy.json`). Sample sizes `n < 3` are marked **`insufficient data`**.
-7. **Efficiency (`#efficiency`)**: Deterministic rule findings (`EFF-01` through `EFF-09`) with severity (`high` / `medium` / `low`), observed value vs. documented threshold, and clickable evidence links.
-8. **Quality (`#quality`)**: Baseline vs. final test counts, failing test classification (`new`, `pre-existing`, `environmental`), findings register, iteration correction counts, interventions log, and requirement verification status.
-9. **Quota (`#quota`)**: Account-wide pool gauges (`Gemini Models`, `Claude and GPT models`) with captured UTC, human age, `stale (>1h)` warning badge, reset times, and an on-demand **Refresh Quota** button (`GET /api/refresh?quota=1`).
-10. **Dispatches (`#dispatches`)**: Authoritative `agy-guard.exe` vs. advisory wrapper reconciliation, security flags (`UNGUARDED`), disagreements, and utility-call filter.
-11. **Reports (`#reports`)**: Deterministic UTC period rollups (`day`, `week`, `month`, `all`) with downloads for Markdown, self-contained HTML, per-table CSVs, and a hashed evidence ZIP (`SHA256SUMS`), plus quota consumption with replenished deltas shown as `replenished` and excluded from consumption totals.
+All screenshots in [docs/images/](../images/) show **synthetic demo data** (`demo-shop`, `demo-api`, `demo-cli`).
+
+1. **Overview (`#overview`)** ([light](../images/overview-light.png), [dark](../images/overview-dark.png), [mobile](../images/overview-mobile.png)): Supervised project summary, global Claude vs. `agy` token KPIs (thinking tokens kept separate), dispatch counts (utility calls excluded), security flags, guard/wrapper disagreements, ingest errors, separate output vs. cache-read charts, and latest account-wide quota gauges.
+2. **Projects (`#projects`)** ([screenshot](../images/projects.png)): Project inventory with disambiguated display names (`name (<hash6>)` on basename collisions) and `"Show empty projects"` toggle (hidden by default).
+3. **Project detail (`#project/<id>`)**: Per-project iterations, tasks, findings, test runs, interventions, sessions, and unified dispatch timeline.
+4. **Live (`#live`)** ([screenshot](../images/live.png)): Currently active guarded dispatches, blocked quota pools, pending approvals/open findings, recent ingest errors, and flagged dispatches.
+5. **Tokens (`#tokens`)** ([screenshot](../images/tokens.png)): Deduplicated Claude response tokens (`input`, `output`, `thinking` part of output and never added, `cache_read`, `cache_write_5m`, `cache_write_1h`) alongside `agy` tokens (`input`, `output`, `thinking` separate) grouped by `project`, `model`, `phase`, or `iteration`.
+6. **Models (`#models`)** ([screenshot](../images/models.png)): Quality-gate-first model comparison tables and charts across `model`, `language`, `category`, `project`, and `plugin_version` within size bands (`S / M / L`), full-cycle task cost breakdown, and suggestions-only adaptive policy advice (`docs/dashboard/model-policy.json`). Sample sizes `n < 3` are marked **`insufficient data`**.
+7. **Efficiency (`#efficiency`)** ([screenshot](../images/efficiency.png)): Deterministic rule findings (`EFF-01` through `EFF-09`) with severity (`high` / `medium` / `low`), observed value vs. documented threshold, and clickable evidence links.
+8. **Quality (`#quality`)** ([screenshot](../images/quality.png)): Baseline vs. final test counts (shown only when two distinct `test_runs` records exist), expandable per-assembly parts, failing test classification (`new`, `pre-existing`, `environmental`), findings register, iteration correction counts, interventions log, and requirement verification status.
+9. **Quota (`#quota`)** ([screenshot](../images/quota.png)): Account-wide pool gauges (`Gemini Models`, `Claude and GPT models`) with captured UTC, human age, `stale (>1h)` warning badge, weekly/5h reset times, snapshot history chart, and an on-demand **Refresh Quota** button (`GET /api/refresh?quota=1`).
+10. **Dispatches (`#dispatches`)** ([screenshot](../images/dispatches.png)): Authoritative `agy-guard.exe` vs. advisory wrapper reconciliation, security flags (`UNGUARDED`), disagreements, sortable columns, and utility-call filter.
+11. **Reports (`#reports`)** ([screenshot](../images/reports.png)): Deterministic UTC period rollups (`day`, `week`, `month`, `all`) with downloads for Markdown, self-contained HTML, per-table CSVs, JSON, and a hashed evidence ZIP (`SHA256SUMS`), plus quota consumption with rolling-window recoveries shown as `replenished` and excluded from consumption totals.
 12. **Ingest errors (`#ingest-errors`)**: Malformed files and JSONL line parse errors recorded during ingestion.
 
 ## CLI Analytics & Policy Advice
 
 ```powershell
+python <plugin-dir>\tools\agyctl.py telemetry where --json
 python <plugin-dir>\tools\agyctl.py telemetry ingest --json
 python <plugin-dir>\tools\agyctl.py telemetry model-advice --json
 python <plugin-dir>\tools\agyctl.py telemetry report --period week --format md --out .\rep
@@ -79,10 +83,10 @@ Every metric carries one of six provenance tags:
 
 ## Privacy & Security
 
-- **Localhost-only:** Strictly bound to `127.0.0.1` on an ephemeral port (`port=0`), rejecting non-loopback peers, mismatched `Host`, foreign `Origin`/`Referer`, and all non-`GET` methods (`405`).
-- **One-time token + cookie:** Launch URL uses a single-use token exchanged immediately for an `HttpOnly; SameSite=Strict` session cookie.
+- **Localhost-only:** Strictly bound to `127.0.0.1` on an ephemeral port (`port=0`), rejecting non-loopback peers, mismatched `Host`, foreign `Origin`/`Referer`, and all non-`GET`/`HEAD` methods (`405`).
+- **One-time token + cookie:** Launch URL uses a single-use 256-bit token exchanged immediately (`302`) for an `HttpOnly; SameSite=Strict` session cookie.
 - **No XSS / no external assets:** Zero CDN links, strict CSP (`default-src 'none'`), and all UI text rendered via DOM `textContent` / `createElement` (never `innerHTML`).
-- **Redaction:** User home directories are redacted to `<home>`, API keys/tokens are scrubbed, tool commands are stored as SHA-256 hashes only, and evidence files are served strictly by stored SHA-256 hash.
+- **Redaction:** User home directories are redacted to `<home>`, usernames to `<user>`, API keys/tokens are scrubbed, tool commands are stored as SHA-256 hashes only, and evidence files are served strictly by stored SHA-256 hash.
 
 ## Limits
 
