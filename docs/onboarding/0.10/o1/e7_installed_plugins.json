@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "plugins": {
+    "antigravity-dev@antigravity-dev": [
+      {
+        "scope": "user",
+        "installPath": "<home>\\.antigravity-dev\\research\\o1\\cfg-7\\plugins\\cache\\antigravity-dev\\antigravity-dev\\0.9.0",
+        "version": "0.9.0",
+        "installedAt": "2026-12-10T23:57:48.875Z",
+        "lastUpdated": "2026-12-10T23:57:48.875Z",
+        "gitCommitSha": "2a7fd7492e085f54fadb98422b39b75264a5a9c9",
+        "entryDeclarations": {
+          "strict": true,
+          "relativeSource": "./plugins/antigravity-dev"
+        }
+      }
+    ],
+    "agent-delegation@agent-delegation-mcp": [
+      {
+        "scope": "user",
+        "installPath": "<home>\\.antigravity-dev\\research\\o1\\cfg-7\\plugins\\cache\\agent-delegation-mcp\\agent-delegation\\1.13.2",
+        "version": "1.13.2",
+        "installedAt": "2026-12-10T23:58:00.997Z",
+        "lastUpdated": "2026-12-10T23:58:00.997Z",
+        "gitCommitSha": "0ad3f80c556c7f20d6d9f88f1a86df85b73fbebf",
+        "auto": true,
+        "entryDeclarations": {
+          "strict": true,
+          "relativeSource": "./"
+        }
+      }
+    ]
+  }
+}

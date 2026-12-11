@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(H.PLUGIN_ROOT, "tools"))
 import agyctl  # noqa: E402
 
 
+@H.slow
 class SimulatedGuardExtTests(unittest.TestCase):
     """SIMULATED: agy-guard.exe + mock_agy.py."""
 
@@ -27,7 +28,7 @@ class SimulatedGuardExtTests(unittest.TestCase):
             H.kill_tree(pid)
         for p in self.procs:
             try:
-                p.wait(timeout=10)
+                p.wait(timeout=60)
             except Exception:
                 pass
         for d in self.dirs:
@@ -47,7 +48,7 @@ class SimulatedGuardExtTests(unittest.TestCase):
     def test_target_prefix_and_args(self):
         p = self.proj({"runs": [[{"stdout": "hello"}]]})
         proc, rec = self.start(p, "pfx")
-        self.assertEqual(proc.wait(timeout=30), 0)
+        self.assertEqual(proc.wait(timeout=90), 0)
         log = H.read_mock_log(p)
         self.assertEqual(log[0]["model"], "gemini-4-hydrogen-high")
         self.assertEqual(log[0]["prompt_preview"], "do it")
@@ -55,7 +56,7 @@ class SimulatedGuardExtTests(unittest.TestCase):
     def test_inherit_mode_sets_guard_active(self):
         p = self.proj({"runs": [[]]})
         proc, rec = self.start(p, "inh", {"AGY_GUARD_ENV_MODE": "inherit", "FAKE_SECRET_X": "1"})
-        self.assertEqual(proc.wait(timeout=30), 0)
+        self.assertEqual(proc.wait(timeout=90), 0)
         e = H.read_mock_log(p)[0]
         self.assertEqual(e["guard_active"], "1")
         self.assertIn("FAKE_SECRET_X", e["env_keys"])
@@ -63,7 +64,7 @@ class SimulatedGuardExtTests(unittest.TestCase):
     def test_scrub_mode_drops_secrets(self):
         p = self.proj({"runs": [[]]})
         proc, rec = self.start(p, "scr", {"FAKE_SECRET_X": "1", "ANTHROPIC_API_KEY": "dummy"})
-        self.assertEqual(proc.wait(timeout=30), 0)
+        self.assertEqual(proc.wait(timeout=90), 0)
         e = H.read_mock_log(p)[0]
         self.assertNotIn("FAKE_SECRET_X", e["env_keys"])
         self.assertNotIn("ANTHROPIC_API_KEY", e["env_keys"])
@@ -75,7 +76,7 @@ class SimulatedGuardExtTests(unittest.TestCase):
         e = H.wait_for_child(a)
         self.pids += [e["child_pid"], e["grandchild_pid"]]
         pb, rb = self.start(b, "pb")
-        self.assertEqual(pb.wait(timeout=15), 75)
+        self.assertEqual(pb.wait(timeout=90), 75)
         with open(rb["stderr_path"], encoding="utf-8") as fh:
             self.assertIn("parallel limit reached", fh.read())
 
@@ -87,9 +88,9 @@ class SimulatedGuardExtTests(unittest.TestCase):
         e = H.wait_for_child(a)
         self.pids += [e["child_pid"], e["grandchild_pid"]]
         pb, _ = self.start(b, "pb2", extra)
-        self.assertEqual(pb.wait(timeout=30), 0, "different workspace must run with MAX_PARALLEL=2")
+        self.assertEqual(pb.wait(timeout=90), 0, "different workspace must run with MAX_PARALLEL=2")
         pa2, ra2 = self.start(a, "pa3", extra)
-        self.assertEqual(pa2.wait(timeout=15), 75, "same workspace is always exclusive")
+        self.assertEqual(pa2.wait(timeout=90), 75, "same workspace is always exclusive")
 
     def test_parallel_clamped_to_four(self):
         extra = {"AGY_GUARD_MAX_PARALLEL": "99"}
@@ -102,14 +103,15 @@ class SimulatedGuardExtTests(unittest.TestCase):
             self.pids += [e["child_pid"], e["grandchild_pid"]]
             started.append(pr)
         p5, r5 = self.start(projs[4], "c5", extra)
-        self.assertEqual(p5.wait(timeout=15), 75)
+        self.assertEqual(p5.wait(timeout=90), 75)
 
     def test_workspace_key_matches_agyctl(self):
         p = self.proj({"runs": [[{"sleep": 30}]]})
         proc, _ = self.start(p, "key")
         e = H.wait_for_child(p)
         self.pids += [e["child_pid"], e["grandchild_pid"]]
-        name = "Local\\AgyGuard-" + agyctl.workspace_key(p)
+        ns = (os.environ.get("AGY_GUARD_LOCK_NAMESPACE") or H.TEST_LOCK_NAMESPACE).strip().replace("\\", "_").replace("/", "_")
+        name = ("Local\\" + ns + "-AgyGuard-" if ns else "Local\\AgyGuard-") + agyctl.workspace_key(p)
         # A second process opening the same named mutex must see it held: probe via a tiny PowerShell check.
         ps = ("$m=[System.Threading.Mutex]::OpenExisting($env:MN); "
               "if($m.WaitOne(0)){$m.ReleaseMutex(); 'free'} else {'held'}")

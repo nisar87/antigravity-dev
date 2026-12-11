@@ -40,6 +40,7 @@ Symptom -> cause -> fix reference for `antigravity-dev` on Windows 10/11.
 
 ### 6. Unknown quota (`quota_unknown`, exit `8`)
 - **Cause:** `agy usage --json` failed or returned unparseable output, so `quota-gate` refuses to guess.
+- **Retry:** `quota-gate` automatically retries a failed usage read twice (5 s then 15 s backoff, 3 attempts total), then blocks with exit `8` if all attempts fail.
 - **Fix:** Run `agy usage --json` in a terminal to check if `agy` is signed in and reachable, then retry.
 
 ### 7. Invalid model (`invalid model selection`)

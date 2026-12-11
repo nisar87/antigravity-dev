@@ -19,17 +19,37 @@ A small C# launcher (`agy-guard.exe`) wraps every `agy` dispatch in a Windows Jo
 
 ## Install
 
+One-line Windows PowerShell installer (installs missing prerequisites via `winget` with one consent, including Claude Desktop and Claude Code CLI, verifies the release SHA-256, and sets up the plugin + `antigravity-dev` launcher):
+
+```powershell
+irm https://github.com/nisar87/antigravity-dev/releases/latest/download/install.ps1 | iex
+```
+
+Or download `install.ps1` from the [Releases](https://github.com/nisar87/antigravity-dev/releases) page and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`.
+
+Manual plugin CLI install (when prerequisites are already installed):
+
 ```powershell
 claude plugin marketplace add nisar87/antigravity-dev
 claude plugin marketplace add artcar12/agent-delegation-mcp
 claude plugin install antigravity-dev@antigravity-dev
 ```
 
-The second command is required because Claude Code does not auto-add a cross-marketplace dependency's marketplace. Verify with `claude plugin list`, then start a new `claude` session.
+The second command is required because Claude Code does not auto-add a cross-marketplace dependency's marketplace. Verify with `claude plugin list`, then launch with `antigravity-dev` (or start a new Claude Desktop / `claude` session).
 
 ## First Run
 
-Inside Claude Code, in your project directory:
+Run `antigravity-dev` from your project folder (or open **Antigravity Dev** from the Start Menu):
+
+```powershell
+antigravity-dev                          # current folder (auto-detects REQUIREMENTS.md / docs/requirements*.md)
+antigravity-dev "C:\path\to\project"     # specific folder
+antigravity-dev https://github.com/owner/repo
+antigravity-dev new my-app --req "Build a CLI calculator"
+antigravity-dev --terminal               # run Claude Code in terminal instead of Desktop
+```
+
+Or inside Claude Code / Claude Desktop:
 
 ```text
 /antigravity-dev:antigravity-dev ["project path"] <requirements | resume>
@@ -91,9 +111,11 @@ On first run, `agyctl ensure` checks prerequisites and asks **only** for what is
 - **`lock-config` is tamper-resistant + detection:** opt-in ACL lock (`agyctl lock-config`) blocks writes and re-ACL, while `check-lock` detects parent-level renames/deletes before every audit.
 - **MCP servers in other sessions:** `agent-delegation` registers `agy`, `codex`, and `opencode` MCP servers in every session. To hide the unused ones, you can optionally add `"mcp__plugin_agent-delegation_codex-wrapper"` and `"mcp__plugin_agent-delegation_opencode-wrapper"` to `permissions.deny` in your Claude `settings.json`.
 
-## Uninstall
+## Uninstall & Rollback
 
-Run `/antigravity-dev:uninstall` inside Claude Code (or `python <plugin-dir>\tools\agyctl.py uninstall` in a terminal), exit Claude Code, then run:
+To roll back an upgrade to your previous version (restoring `settings.json` and `HKCU` journal backups byte-for-byte, and reinstalling the previous plugin version if its cache folder is gone): `antigravity-dev uninstall --restore`.
+
+For full removal, run `/antigravity-dev:uninstall` inside Claude Code (or `python <plugin-dir>\tools\agyctl.py uninstall` in a terminal), exit Claude Code, then run:
 
 ```powershell
 claude plugin uninstall antigravity-dev@antigravity-dev

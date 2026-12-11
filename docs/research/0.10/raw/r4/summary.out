@@ -1,0 +1,254 @@
+{
+  "correctness_regressions": [],
+  "has_regressions": false,
+  "correctness": {
+    "A": {
+      "runs": 24,
+      "project_pass_rate": 1.0,
+      "hidden_pass_rate": 1.0,
+      "trap_pass_rate": 1.0,
+      "removed_validation_lines_total": 1
+    },
+    "C": {
+      "runs": 24,
+      "project_pass_rate": 1.0,
+      "hidden_pass_rate": 1.0,
+      "trap_pass_rate": 1.0,
+      "removed_validation_lines_total": 1
+    }
+  },
+  "paired_ratios": {
+    "total_tokens": {
+      "n_tasks": 12,
+      "per_task_ratios_c_over_a": {
+        "cs_feat_1": 1.031,
+        "cs_feat_2": 1.0796,
+        "cs_fix_1": 0.8914,
+        "cs_fix_2": 1.1207,
+        "py_feat_1": 0.9092,
+        "py_feat_2": 0.9873,
+        "py_fix_1": 1.0238,
+        "py_fix_2": 0.9966,
+        "ts_feat_1": 0.9812,
+        "ts_feat_2": 1.2058,
+        "ts_fix_1": 0.8419,
+        "ts_fix_2": 0.825
+      },
+      "geomean": 0.9853,
+      "ci95": [
+        0.9267,
+        1.0487
+      ],
+      "sign_test": {
+        "c_lt_a": 7,
+        "c_gt_a": 5,
+        "ties": 0,
+        "n": 12,
+        "p_value": 0.774414
+      }
+    },
+    "input_tokens": {
+      "n_tasks": 12,
+      "per_task_ratios_c_over_a": {
+        "cs_feat_1": 1.0369,
+        "cs_feat_2": 1.0697,
+        "cs_fix_1": 0.8774,
+        "cs_fix_2": 1.1119,
+        "py_feat_1": 0.906,
+        "py_feat_2": 0.9895,
+        "py_fix_1": 1.025,
+        "py_fix_2": 0.983,
+        "ts_feat_1": 0.9783,
+        "ts_feat_2": 1.1975,
+        "ts_fix_1": 0.8475,
+        "ts_fix_2": 0.8252
+      },
+      "geomean": 0.9817,
+      "ci95": [
+        0.9244,
+        1.0441
+      ],
+      "sign_test": {
+        "c_lt_a": 7,
+        "c_gt_a": 5,
+        "ties": 0,
+        "n": 12,
+        "p_value": 0.774414
+      }
+    },
+    "output_tokens": {
+      "n_tasks": 12,
+      "per_task_ratios_c_over_a": {
+        "cs_feat_1": 0.9752,
+        "cs_feat_2": 1.1968,
+        "cs_fix_1": 1.2232,
+        "cs_fix_2": 1.2686,
+        "py_feat_1": 0.9441,
+        "py_feat_2": 0.9625,
+        "py_fix_1": 1.0115,
+        "py_fix_2": 1.1594,
+        "ts_feat_1": 1.0113,
+        "ts_feat_2": 1.3359,
+        "ts_fix_1": 0.7819,
+        "ts_fix_2": 0.8228
+      },
+      "geomean": 1.044,
+      "ci95": [
+        0.9505,
+        1.1399
+      ],
+      "sign_test": {
+        "c_lt_a": 5,
+        "c_gt_a": 7,
+        "ties": 0,
+        "n": 12,
+        "p_value": 0.774414
+      }
+    },
+    "duration_seconds": {
+      "n_tasks": 12,
+      "per_task_ratios_c_over_a": {
+        "cs_feat_1": 1.1397,
+        "cs_feat_2": 0.9666,
+        "cs_fix_1": 0.9503,
+        "cs_fix_2": 1.1396,
+        "py_feat_1": 0.9021,
+        "py_feat_2": 0.9958,
+        "py_fix_1": 1.033,
+        "py_fix_2": 1.2585,
+        "ts_feat_1": 0.795,
+        "ts_feat_2": 1.2144,
+        "ts_fix_1": 0.9379,
+        "ts_fix_2": 0.7952
+      },
+      "geomean": 1.0003,
+      "ci95": [
+        0.9196,
+        1.087
+      ],
+      "sign_test": {
+        "c_lt_a": 7,
+        "c_gt_a": 5,
+        "ties": 0,
+        "n": 12,
+        "p_value": 0.774414
+      }
+    },
+    "lines_added": {
+      "n_tasks": 12,
+      "per_task_ratios_c_over_a": {
+        "cs_feat_1": 0.9412,
+        "cs_feat_2": 1.2571,
+        "cs_fix_1": 1.5,
+        "cs_fix_2": 1.9333,
+        "py_feat_1": 0.8493,
+        "py_feat_2": 1.15,
+        "py_fix_1": 0.9355,
+        "py_fix_2": 0.9483,
+        "ts_feat_1": 1.03,
+        "ts_feat_2": 1.6957,
+        "ts_fix_1": 1.0,
+        "ts_fix_2": 0.8
+      },
+      "geomean": 1.126,
+      "ci95": [
+        0.9798,
+        1.3242
+      ],
+      "sign_test": {
+        "c_lt_a": 5,
+        "c_gt_a": 6,
+        "ties": 1,
+        "n": 11,
+        "p_value": 1.0
+      }
+    },
+    "complexity_branches": {
+      "n_tasks": 11,
+      "per_task_ratios_c_over_a": {
+        "cs_feat_1": 1.0,
+        "cs_feat_2": 1.2069,
+        "cs_fix_1": 1.0769,
+        "cs_fix_2": 1.1429,
+        "py_feat_1": 1.0,
+        "py_feat_2": 1.0,
+        "py_fix_1": 1.0,
+        "py_fix_2": 0.9524,
+        "ts_feat_1": 1.0,
+        "ts_feat_2": 1.0,
+        "ts_fix_2": 1.0
+      },
+      "geomean": 1.032,
+      "ci95": [
+        0.9956,
+        1.0799
+      ],
+      "sign_test": {
+        "c_lt_a": 1,
+        "c_gt_a": 3,
+        "ties": 7,
+        "n": 4,
+        "p_value": 0.625
+      }
+    },
+    "audit_proxy_bytes": {
+      "n_tasks": 12,
+      "per_task_ratios_c_over_a": {
+        "cs_feat_1": 0.9967,
+        "cs_feat_2": 1.0562,
+        "cs_fix_1": 1.033,
+        "cs_fix_2": 0.926,
+        "py_feat_1": 0.9484,
+        "py_feat_2": 1.0664,
+        "py_fix_1": 0.9552,
+        "py_fix_2": 0.9945,
+        "ts_feat_1": 1.0184,
+        "ts_feat_2": 1.1495,
+        "ts_fix_1": 1.0158,
+        "ts_fix_2": 1.008
+      },
+      "geomean": 1.0124,
+      "ci95": [
+        0.9826,
+        1.047
+      ],
+      "sign_test": {
+        "c_lt_a": 5,
+        "c_gt_a": 7,
+        "ties": 0,
+        "n": 12,
+        "p_value": 0.774414
+      }
+    },
+    "claude_token_proxy": {
+      "n_tasks": 12,
+      "per_task_ratios_c_over_a": {
+        "cs_feat_1": 0.9967,
+        "cs_feat_2": 1.0562,
+        "cs_fix_1": 1.033,
+        "cs_fix_2": 0.926,
+        "py_feat_1": 0.9484,
+        "py_feat_2": 1.0664,
+        "py_fix_1": 0.9552,
+        "py_fix_2": 0.9945,
+        "ts_feat_1": 1.0184,
+        "ts_feat_2": 1.1495,
+        "ts_fix_1": 1.0158,
+        "ts_fix_2": 1.008
+      },
+      "geomean": 1.0124,
+      "ci95": [
+        0.9826,
+        1.047
+      ],
+      "sign_test": {
+        "c_lt_a": 5,
+        "c_gt_a": 7,
+        "ties": 0,
+        "n": 12,
+        "p_value": 0.774414
+      }
+    }
+  },
+  "total_runs_loaded": 48
+}

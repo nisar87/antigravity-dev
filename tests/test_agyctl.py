@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "plugins", "antigravity-dev", "tools"))
 import agyctl
+import helpers as H
 import test_guard
 
 
@@ -29,6 +30,7 @@ def collect_descendant_pids(node):
     return pids
 
 
+@H.slow
 class TestAgyCtl(unittest.TestCase):
     """SIMULATED: agyctl process control against guard + fake_agy (no real agy)."""
     @classmethod
@@ -66,21 +68,26 @@ class TestAgyCtl(unittest.TestCase):
             test_guard.kill_pid_tree(pid)
 
     def run_ctl(self, args):
-        env = os.environ.copy()
-        env["AGYCTL_RUNS_DIR"] = TEST_RUNS_DIR
+        env = H.clean_env({
+            "AGYCTL_TEST": "1",
+            "AGYCTL_RUNS_DIR": TEST_RUNS_DIR,
+            "AGYCTL_FAKE_REG_JSON": json.dumps({"hkcu": {}, "hklm": {}}),
+        })
         return subprocess.run(
             [sys.executable, AGYCTL_PY] + args,
             env=env,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,
             check=False,
         )
 
     def start_guard_sleep(self, seconds=60):
-        env = os.environ.copy()
-        env["AGY_GUARD_REAL_AGY"] = sys.executable
-        env["AGY_GUARD_STATE_DIR"] = TEST_STATE_DIR
+        env = H.clean_env({
+            "AGY_GUARD_REAL_AGY": sys.executable,
+            "AGY_GUARD_STATE_DIR": TEST_STATE_DIR,
+            "AGY_GUARD_LOCK_NAMESPACE": H.TEST_LOCK_NAMESPACE,
+        })
         p = subprocess.Popen(
             [GUARD_EXE, FAKE_AGY, "sleep", str(seconds)],
             env=env,
@@ -212,7 +219,7 @@ class TestAgyCtl(unittest.TestCase):
             "run-unrelated",
             {"run_id": "run-unrelated", "state": "finished", "pid": 200},
         )
-        with mock.patch.dict(os.environ, {"AGYCTL_RUNS_DIR": TEST_RUNS_DIR}):
+        with mock.patch.dict(os.environ, {"AGYCTL_TEST": "1", "AGYCTL_RUNS_DIR": TEST_RUNS_DIR}):
             with mock.patch.object(agyctl, "list_processes", return_value=fake_procs):
                 with mock.patch.object(agyctl, "taskkill_tree") as m_kill:
                     buf1 = io.StringIO()

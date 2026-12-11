@@ -1,0 +1,195 @@
+name: RC Verification
+
+on:
+  push:
+    branches:
+      - "ci/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-scan:
+    name: Privacy Scan (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Set up Python
+        uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55
+        with:
+          python-version: "3.12"
+      - name: Run privacy scan
+        shell: pwsh
+        run: python -B tests/ci/privacy_scan.py --evidence-dir ci-evidence/privacy-scan
+      - name: Upload redacted evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: evidence-privacy-scan-${{ matrix.os }}
+          path: ci-evidence/privacy-scan
+          if-no-files-found: warn
+
+  regression:
+    name: Full Regression (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Set up Python
+        uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55
+        with:
+          python-version: "3.12"
+      - name: Run full regression suite
+        shell: pwsh
+        run: python -B tests/ci/job_regression.py --evidence-dir ci-evidence/regression
+      - name: Upload redacted evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: evidence-regression-${{ matrix.os }}
+          path: ci-evidence/regression
+          if-no-files-found: warn
+
+  guard:
+    name: Guard Job Objects (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Set up Python
+        uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55
+        with:
+          python-version: "3.12"
+      - name: Compile guard and run Job-Object tests
+        shell: pwsh
+        run: python -B tests/ci/job_guard.py --evidence-dir ci-evidence/guard
+      - name: Upload redacted evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: evidence-guard-${{ matrix.os }}
+          path: ci-evidence/guard
+          if-no-files-found: warn
+
+  fresh-install:
+    name: Fresh Install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Set up Python
+        uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55
+        with:
+          python-version: "3.12"
+      - name: Run fresh install verification (real Claude probe + shims)
+        shell: pwsh
+        run: python -B tests/ci/job_fresh_install.py --tag v0.11.0-rc1 --try-real-claude --evidence-dir ci-evidence/fresh-install
+      - name: Upload redacted evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: evidence-fresh-install-${{ matrix.os }}
+          path: ci-evidence/fresh-install
+          if-no-files-found: warn
+
+  upgrade:
+    name: Upgrade 0.9.0 & Rollback (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Checkout (full history for caf6a80)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55
+        with:
+          python-version: "3.12"
+      - name: Run 0.9.0 upgrade and uninstall --restore verification
+        shell: pwsh
+        run: python -B tests/ci/job_upgrade.py --tag v0.11.0-rc1 --baseline-commit caf6a80 --evidence-dir ci-evidence/upgrade
+      - name: Upload redacted evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: evidence-upgrade-${{ matrix.os }}
+          path: ci-evidence/upgrade
+          if-no-files-found: warn
+
+  recovery:
+    name: Recovery & Dispatch Gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Set up Python
+        uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55
+        with:
+          python-version: "3.12"
+      - name: Run recovery, repair, second-project ensure, and pre-dispatch gate checks
+        shell: pwsh
+        run: python -B tests/ci/job_recovery.py --tag v0.11.0-rc1 --evidence-dir ci-evidence/recovery
+      - name: Upload redacted evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: evidence-recovery-${{ matrix.os }}
+          path: ci-evidence/recovery
+          if-no-files-found: warn
+
+  dashboard:
+    name: Dashboard Security & Export (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Set up Python
+        uses: actions/setup-python@8d9ed9ac5c53483de85588cdf95a591a75ab9f55
+        with:
+          python-version: "3.12"
+      - name: Run dashboard security probes, ingest idempotence, and export determinism
+        shell: pwsh
+        run: python -B tests/ci/job_dashboard.py --evidence-dir ci-evidence/dashboard
+      - name: Upload redacted evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: evidence-dashboard-${{ matrix.os }}
+          path: ci-evidence/dashboard
+          if-no-files-found: warn

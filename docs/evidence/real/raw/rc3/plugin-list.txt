@@ -1,4 +1,0 @@
-  > antigravity-dev@antigravity-dev
-    Version: 0.9.0
-    Read from: <home>\AppData\Local\Temp\antigravity-dev-plugin\plugins\antigravity-dev
-    Scope: user

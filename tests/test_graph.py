@@ -19,7 +19,7 @@ if "--repo" in args:
     repo = args[args.index("--repo") + 1]
 
 if mode == "timeout":
-    time.sleep(5)
+    time.sleep(2.5)
     sys.exit(0)
 
 if mode == "error":
@@ -100,10 +100,11 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
         e["FAKE_CRG_HEAD"] = self.head
         e["FAKE_CRG_STATE_FILE"] = os.path.join(self.data, "fake_crg_built.flag")
         e["AGYCTL_CRG_TIMEOUT"] = "1"
+        e["AGYCTL_PROCS_JSON"] = "[]"
         return e
 
     def _set_crg_bin(self, path):
-        rc, data, _so, se = H.run_ctl(["config", "set", "crg_bin", path], self._env())
+        rc, data, _so, se = H.run_ctl_inproc(["config", "set", "crg_bin", path], self._env())
         self.assertEqual(rc, 0, se)
         self.assertTrue(data["ok"])
 
@@ -113,11 +114,11 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
         with open(os.path.join(bin_dir, "code-review-graph.cmd"), "w", encoding="utf-8") as fh:
             fh.write(f'@echo off\n"{sys.executable}" "{self.fake_py}" %*\n')
         env = self._env({"PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")})
-        rc_s, st, _so, se = H.run_ctl(["graph", "status", self.proj], env)
+        rc_s, st, _so, se = H.run_ctl_inproc(["graph", "status", self.proj], env)
         self.assertEqual(rc_s, 0, se)
         self.assertEqual(st["state"], "ABSENT")
 
-        rc_c, _d, so, se = H.run_ctl(
+        rc_c, _d, so, se = H.run_ctl_inproc(
             ["graph", "context", self.proj, "--symbol", "target_fn"], env
         )
         self.assertEqual(rc_c, 0, se)
@@ -129,7 +130,7 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
     def test_error_falls_back_to_targeted_search(self):
         self._set_crg_bin(self.fake_cmd)
         env = self._env({"FAKE_CRG_MODE": "error"})
-        rc, _d, so, se = H.run_ctl(
+        rc, _d, so, se = H.run_ctl_inproc(
             ["graph", "context", self.proj, "--symbol", "target_fn"], env
         )
         self.assertEqual(rc, 0, se)
@@ -140,7 +141,7 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
     def test_timeout_falls_back_to_targeted_search(self):
         self._set_crg_bin(self.fake_cmd)
         env = self._env({"FAKE_CRG_MODE": "timeout"})
-        rc, _d, so, se = H.run_ctl(
+        rc, _d, so, se = H.run_ctl_inproc(
             ["graph", "context", self.proj, "--symbol", "target_fn"], env
         )
         self.assertEqual(rc, 0, se)
@@ -151,7 +152,7 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
     def test_stale_after_refresh_falls_back(self):
         self._set_crg_bin(self.fake_cmd)
         env = self._env({"FAKE_CRG_MODE": "always_stale"})
-        rc, _d, so, se = H.run_ctl(
+        rc, _d, so, se = H.run_ctl_inproc(
             ["graph", "context", self.proj, "--symbol", "target_fn"], env
         )
         self.assertEqual(rc, 0, se)
@@ -162,7 +163,7 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
     def test_fresh_and_stale_refresh_to_graph(self):
         self._set_crg_bin(self.fake_cmd)
         env = self._env({"FAKE_CRG_MODE": "stale_then_fresh"})
-        rc, data, _so, se = H.run_ctl(
+        rc, data, _so, se = H.run_ctl_inproc(
             ["graph", "context", self.proj, "--symbol", "target_fn"], env
         )
         self.assertEqual(rc, 0, se)
@@ -173,7 +174,7 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
     def test_truncation_enforces_max_bytes_and_marker(self):
         self._set_crg_bin(self.fake_cmd)
         env = self._env({"FAKE_CRG_MODE": "fresh", "FAKE_CRG_BIG": "1"})
-        rc, _d, so, se = H.run_ctl(
+        rc, _d, so, se = H.run_ctl_inproc(
             ["graph", "context", self.proj, "--symbol", "target_fn", "--max-bytes", "200"],
             env,
         )
@@ -228,7 +229,7 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
         with open(os.path.join(proj, "repo.cs"), "w", encoding="utf-8") as fh:
             fh.write("public class CsRepo {\n    private void SaveItem() { }\n    internal interface ICsStore {}\n}\n")
 
-        rc, _d, so, se = H.run_ctl(["graph", "context", proj], self._env())
+        rc, _d, so, se = H.run_ctl_inproc(["graph", "context", proj], self._env())
         self.assertEqual(rc, 0, se)
         first_line = json.loads(so.splitlines()[0])
         self.assertEqual(first_line["fallback"], "targeted-search")
@@ -243,7 +244,7 @@ class SimulatedGraphFallbackTests(unittest.TestCase):
     def test_targeted_search_truncation_cap(self):
         with open(os.path.join(self.proj, "src", "def.py"), "w", encoding="utf-8") as fh:
             fh.write("def target_fn():\n    return 99\n" + "\n".join(f"def extra_{i}(): return {i}" for i in range(15)))
-        rc, _d, so, se = H.run_ctl(
+        rc, _d, so, se = H.run_ctl_inproc(
             ["graph", "context", self.proj, "--max-bytes", "220"],
             self._env(),
         )

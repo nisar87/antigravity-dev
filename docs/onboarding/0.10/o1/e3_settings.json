@@ -1,0 +1,20 @@
+{
+  "enabledPlugins": {
+    "probe-cfg@o1-mkt": true
+  },
+  "extraKnownMarketplaces": {
+    "o1-mkt": {
+      "source": {
+        "source": "directory",
+        "path": "<home>\\.antigravity-dev\\research\\o1\\mkt"
+      }
+    }
+  },
+  "pluginConfigs": {
+    "probe-cfg@o1-mkt": {
+      "options": {
+        "PROBE_KEY": "updated-val"
+      }
+    }
+  }
+}

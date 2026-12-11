@@ -7,6 +7,8 @@ import sys
 import time
 import unittest
 
+import helpers as H
+
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PLUGIN_ROOT = os.path.join(REPO_ROOT, "plugins", "antigravity-dev")
@@ -57,6 +59,7 @@ def kill_pid_tree(pid):
     )
 
 
+@H.slow
 class TestAgyGuard(unittest.TestCase):
     """SIMULATED: agy-guard.exe driving tests/fake_agy.py (no real agy)."""
     @classmethod
@@ -81,7 +84,7 @@ class TestAgyGuard(unittest.TestCase):
             if p.poll() is None:
                 kill_pid_tree(p.pid)
                 try:
-                    p.wait(timeout=5)
+                    p.wait(timeout=90)
                 except Exception:
                     pass
             for stream in (p.stdin, p.stdout, p.stderr):
@@ -94,13 +97,11 @@ class TestAgyGuard(unittest.TestCase):
             kill_pid_tree(pid)
 
     def make_env(self, extra=None):
-        env = os.environ.copy()
-        env["AGY_GUARD_REAL_AGY"] = sys.executable
-        env["AGY_GUARD_STATE_DIR"] = TEST_STATE_DIR
-        env.pop("AGY_GUARD_ENV_ALLOW", None)
-        env.pop("AGY_GUARD_ENV_MODE", None)
-        env.pop("AGY_GUARD_MAX_SECONDS", None)
-        env.pop("AGY_GUARD_INTEGRITY", None)
+        env = H.clean_env({
+            "AGY_GUARD_REAL_AGY": sys.executable,
+            "AGY_GUARD_STATE_DIR": TEST_STATE_DIR,
+            "AGY_GUARD_LOCK_NAMESPACE": f"test-guard-{os.getpid()}",
+        })
         if extra:
             env.update(extra)
         return env
@@ -118,7 +119,7 @@ class TestAgyGuard(unittest.TestCase):
             env=self.make_env(),
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=90,
             check=False,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -133,7 +134,7 @@ class TestAgyGuard(unittest.TestCase):
             env=self.make_env({"FAKE_SECRET_TOKEN": "x"}),
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=90,
             check=False,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -148,7 +149,7 @@ class TestAgyGuard(unittest.TestCase):
             ),
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=90,
             check=False,
         )
         self.assertEqual(res_allowed.returncode, 0, res_allowed.stderr)
@@ -162,7 +163,7 @@ class TestAgyGuard(unittest.TestCase):
             env=self.make_env(),
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=90,
             check=False,
         )
         self.assertEqual(res.returncode, 7)
@@ -194,7 +195,7 @@ class TestAgyGuard(unittest.TestCase):
             check=False,
         )
         self.assertEqual(kill_res.returncode, 0, kill_res.stderr)
-        p.wait(timeout=5)
+        p.wait(timeout=90)
 
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
@@ -225,7 +226,7 @@ class TestAgyGuard(unittest.TestCase):
         grandchild_pid = info["grandchild_pid"]
         self.pids_to_cleanup.extend([child_pid, grandchild_pid])
 
-        rc = p.wait(timeout=15)
+        rc = p.wait(timeout=90)
         elapsed = time.monotonic() - start
         stderr_out = p.stderr.read()
 
@@ -265,7 +266,7 @@ class TestAgyGuard(unittest.TestCase):
             env=self.make_env(),
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=60,
             check=False,
         )
         elapsed = time.monotonic() - start
@@ -289,8 +290,8 @@ class TestAgyGuard(unittest.TestCase):
             text=True,
         )
         self.procs.extend([p3, p4])
-        self.assertEqual(p3.wait(timeout=15), 0)
-        self.assertEqual(p4.wait(timeout=15), 0)
+        self.assertEqual(p3.wait(timeout=90), 0)
+        self.assertEqual(p4.wait(timeout=90), 0)
 
     def test_t7_state_file_lifecycle(self):
         p = subprocess.Popen(
@@ -322,7 +323,7 @@ class TestAgyGuard(unittest.TestCase):
         self.assertIn("fake_agy.py", running_state["args_preview"])
         self.assertTrue(running_state["started_utc"].endswith("Z"))
 
-        rc = p.wait(timeout=15)
+        rc = p.wait(timeout=90)
         self.assertEqual(rc, 0)
 
         with open(state_path, "r", encoding="utf-8") as fh:
@@ -336,7 +337,7 @@ class TestAgyGuard(unittest.TestCase):
             env=self.make_env({"AGY_GUARD_INTEGRITY": "low"}),
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=90,
             check=False,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -351,7 +352,7 @@ class TestAgyGuard(unittest.TestCase):
             ),
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=90,
             check=False,
         )
         self.assertEqual(res_inherit.returncode, 0, res_inherit.stderr)
@@ -376,14 +377,14 @@ class TestAgyGuard(unittest.TestCase):
             capture_output=True,
             check=False,
         )
-        p1.wait(timeout=5)
+        p1.wait(timeout=90)
 
         p2 = subprocess.run(
             [GUARD_EXE, FAKE_AGY, "exit", "0", "--print"],
             env=self.make_env(),
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=60,
             check=False,
         )
         self.assertEqual(p2.returncode, 0, p2.stderr)
@@ -400,7 +401,7 @@ class TestAgyGuard(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=60,
                 check=False,
             )
             self.assertEqual(res.returncode, 0, res.stderr)

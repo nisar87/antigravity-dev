@@ -1,0 +1,64 @@
+{
+  "memory_method": "ctypes GetProcessMemoryInfo (PROCESS_MEMORY_COUNTERS.PeakWorkingSetSize summed across process tree via CreateToolhelp32Snapshot, 50ms polling)",
+  "repos": {
+    "csharp": {
+      "cold_build_s": 6.1543,
+      "peak_memory_bytes": 165171200,
+      "output_dir_size_bytes": 209514,
+      "nodes": 91,
+      "edges": 189,
+      "communities": 8,
+      "returncode": 0
+    },
+    "kotlin": {
+      "cold_build_s": 5.7499,
+      "peak_memory_bytes": 154038272,
+      "output_dir_size_bytes": 130727,
+      "nodes": 61,
+      "edges": 132,
+      "communities": 9,
+      "returncode": 0
+    },
+    "typescript": {
+      "cold_build_s": 14.7046,
+      "peak_memory_bytes": 159895552,
+      "output_dir_size_bytes": 74105,
+      "nodes": 60,
+      "edges": 151,
+      "communities": 8,
+      "returncode": 0
+    },
+    "python": {
+      "cold_build_s": 10.1305,
+      "peak_memory_bytes": 166150144,
+      "output_dir_size_bytes": 155152,
+      "nodes": 69,
+      "edges": 188,
+      "communities": 8,
+      "returncode": 0
+    },
+    "flask": {
+      "cold_build_s": 29.6625,
+      "peak_memory_bytes": 305250304,
+      "output_dir_size_bytes": 4478880,
+      "nodes": 2234,
+      "edges": 3544,
+      "communities": 210,
+      "returncode": 0
+    }
+  },
+  "flask_incremental": {
+    "edit_1_file": {
+      "file": "src/flask/__init__.py",
+      "update_s": 11.0463,
+      "peak_memory_bytes": 166604800,
+      "returncode": 0
+    },
+    "edit_20_files": {
+      "file_count": 20,
+      "update_s": 14.7923,
+      "peak_memory_bytes": 165965824,
+      "returncode": 0
+    }
+  }
+}

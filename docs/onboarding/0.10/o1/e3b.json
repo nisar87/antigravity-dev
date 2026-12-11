@@ -1,0 +1,16 @@
+{
+  "tag": "probe-cfg",
+  "pid": 38516,
+  "ts": 1796947027.6181366,
+  "cwd": "<home>\\AppData\\Local\\Temp\\antigravity-dev-plugin",
+  "argv": [
+    "<home>\\.antigravity-dev\\research\\o1\\mkt\\probe_mcp.py",
+    "--tag",
+    "probe-cfg"
+  ],
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "<home>\\.antigravity-dev\\research\\o1\\cfg-3\\plugins\\data\\probe-cfg-o1-mkt",
+    "CLAUDE_PLUGIN_ROOT": "<home>\\.antigravity-dev\\research\\o1\\mkt\\plugins\\probe-cfg",
+    "PROBE_USER_CFG": "updated-val"
+  }
+}

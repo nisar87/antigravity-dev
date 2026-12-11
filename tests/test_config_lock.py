@@ -16,7 +16,7 @@ class SimulatedConfigLockTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.data = H.new_dir("lock-data")
-        cls.env = H.ctl_env(cls.data)
+        cls.env = H.ctl_env(cls.data, extra={"AGYCTL_PROCS_JSON": "[]"})
         f = H.LOCK_FIXTURE
         os.makedirs(os.path.join(f, ".claude"), exist_ok=True)
         for rel, body in ((os.path.join(".claude", "settings.json"), '{"permissions": {}}\n'),
@@ -25,12 +25,12 @@ class SimulatedConfigLockTests(unittest.TestCase):
                 with open(os.path.join(f, rel), "w") as fh:
                     fh.write(body)
         if not os.path.isfile(os.path.join(f, ".agent-runs", "antigravity-dev", "state.json")):
-            H.run_ctl(["init-project", f], cls.env)
-        rc, d, so, se = H.run_ctl(["check-lock", f], cls.env)
+            H.run_ctl_inproc(["init-project", f], cls.env)
+        rc, d, so, se = H.run_ctl_inproc(["check-lock", f], cls.env)
         if rc == 0:
             assert d["locked"], so
         else:
-            rc, d, so, se = H.run_ctl(["lock-config", f], cls.env)
+            rc, d, so, se = H.run_ctl_inproc(["lock-config", f], cls.env)
             assert rc == 0, so + se
 
     @classmethod
@@ -38,7 +38,7 @@ class SimulatedConfigLockTests(unittest.TestCase):
         H.rmtree(cls.data)
 
     def test_locked_state_reported(self):
-        rc, d, so, _ = H.run_ctl(["check-lock", H.LOCK_FIXTURE], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["check-lock", H.LOCK_FIXTURE], self.env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(d["locked"])
         self.assertEqual(len(d["items"]), 3)
@@ -59,7 +59,7 @@ class SimulatedConfigLockTests(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
 
     def test_probe_reports_parent_level_gaps(self):
-        rc, d, so, _ = H.run_ctl(["check-lock", "--probe", H.LOCK_FIXTURE], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["check-lock", "--probe", H.LOCK_FIXTURE], self.env)
         probe = d["probe"]
         self.assertTrue(probe["write .claude/settings.json"].startswith("BLOCKED"))
         self.assertTrue(probe["re-ACL CLAUDE.md (icacls /remove:d)"].startswith("BLOCKED"))
@@ -70,13 +70,13 @@ class SimulatedConfigLockTests(unittest.TestCase):
             json.dump(probe, fh, indent=2)
         # The probe recreated CLAUDE.md without the lock if deletion was possible: audit-pack must flag it.
         if probe["delete CLAUDE.md"] == "POSSIBLE":
-            rc, d, so, _ = H.run_ctl(["audit-pack", H.LOCK_FIXTURE, "--since", "HEAD"], self.env)
+            rc, d, so, _ = H.run_ctl_inproc(["audit-pack", H.LOCK_FIXTURE, "--since", "HEAD"], self.env)
             self.assertIn("CONFIG_LOCK_BROKEN", d["alerts"], so)
-            rc, d, so, se = H.run_ctl(["lock-config", H.LOCK_FIXTURE], self.env)
+            rc, d, so, se = H.run_ctl_inproc(["lock-config", H.LOCK_FIXTURE], self.env)
             self.assertEqual(rc, 0, so + se)
 
     def test_unlock_dry_run_lists_elevated_reset(self):
-        rc, d, so, _ = H.run_ctl(["unlock-config", "--dry-run", H.LOCK_FIXTURE], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["unlock-config", "--dry-run", H.LOCK_FIXTURE], self.env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(all("/reset" in c for c in d["elevated_commands"]))
         self.assertEqual(len(d["elevated_commands"]), 3)

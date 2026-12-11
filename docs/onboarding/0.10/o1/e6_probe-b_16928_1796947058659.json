@@ -1,0 +1,20 @@
+{
+  "tag": "probe-b",
+  "pid": 16928,
+  "ts": 1796947058.6598418,
+  "cwd": "<home>\\AppData\\Local\\Temp\\antigravity-dev-plugin",
+  "argv": [
+    "<home>\\.antigravity-dev\\research\\o1\\mkt\\probe_mcp.py",
+    "--tag",
+    "probe-b"
+  ],
+  "env": {
+    "AGY_LAUNCHER": "from-launcher",
+    "CLAUDE_PLUGIN_DATA": "<home>\\.antigravity-dev\\research\\o1\\cfg-4\\plugins\\data\\probe-b-o1-mkt",
+    "CLAUDE_PLUGIN_ROOT": "<home>\\.antigravity-dev\\research\\o1\\mkt\\plugins\\probe-b",
+    "MCP_LAUNCHER": "from-launcher",
+    "PROBE_FROM_PLUGIN_B": "from-plugin-b",
+    "PROBE_LAUNCHER": "from-launcher",
+    "PROBE_SHARED": "overridden-by-b"
+  }
+}

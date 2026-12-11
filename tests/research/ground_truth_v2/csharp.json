@@ -1,0 +1,69 @@
+{
+  "language": "csharp",
+  "symbols": [
+    {
+      "symbol": "SaveAsync",
+      "category": "di",
+      "definition_file": "src/contracts/IStorage.cs",
+      "true_callers": [
+        "src/api/OrderController.cs",
+        "src/workers/OrderProcessor.cs",
+        "tests/OrderProcessorTest.cs"
+      ],
+      "implementations": [
+        "src/contracts/IStorage.cs",
+        "src/impl/MemoryStorage.cs",
+        "src/impl/SqlStorage.cs"
+      ]
+    },
+    {
+      "symbol": "ProcessOrderAsync",
+      "category": "async",
+      "definition_file": "src/workers/OrderProcessor.cs",
+      "true_callers": [
+        "src/api/OrderController.cs",
+        "tests/OrderProcessorTest.cs"
+      ],
+      "implementations": [
+        "src/workers/OrderProcessor.cs"
+      ]
+    },
+    {
+      "symbol": "HandleOrderCreated",
+      "category": "event_handler",
+      "definition_file": "src/events/OrderAuditHandler.cs",
+      "true_callers": [
+        "src/di/ServiceRegistry.cs",
+        "tests/EventBusTest.cs"
+      ],
+      "implementations": [
+        "src/events/OrderAuditHandler.cs"
+      ]
+    },
+    {
+      "symbol": "ExecuteAudit",
+      "category": "dynamic_ref",
+      "definition_file": "src/plugins/AuditPlugin.cs",
+      "true_callers": [
+        "src/api/OrderController.cs",
+        "tests/PluginLoaderTest.cs"
+      ],
+      "implementations": [
+        "src/plugins/AuditPlugin.cs"
+      ]
+    },
+    {
+      "symbol": "CalculateTotal",
+      "category": "direct",
+      "definition_file": "src/utils/PriceCalculator.cs",
+      "true_callers": [
+        "src/utils/InvoiceBuilder.cs",
+        "src/workers/OrderProcessor.cs",
+        "tests/PriceCalculatorTest.cs"
+      ],
+      "implementations": [
+        "src/utils/PriceCalculator.cs"
+      ]
+    }
+  ]
+}

@@ -13,7 +13,10 @@ namespace AgyGuard
     internal static class Program
     {
         private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+        private const int JobObjectBasicAccountingInformation = 1;
         private const int JobObjectExtendedLimitInformation = 9;
+        private const uint MOVEFILE_REPLACE_EXISTING = 0x00000001;
+        private const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
 
         private const uint CREATE_SUSPENDED = 0x00000004;
         private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
@@ -80,6 +83,19 @@ namespace AgyGuard
             "PYTHONUTF8",
             "PYTHONIOENCODING"
         };
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+        {
+            public long TotalUserTime;
+            public long TotalKernelTime;
+            public long ThisPeriodTotalUserTime;
+            public long ThisPeriodTotalKernelTime;
+            public uint TotalPageFaultCount;
+            public uint TotalProcesses;
+            public uint ActiveProcesses;
+            public uint TotalTerminatedProcesses;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
@@ -182,7 +198,23 @@ namespace AgyGuard
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryInformationJobObject(
+            IntPtr hJob,
+            int JobObjectInfoClass,
+            out JOBOBJECT_BASIC_ACCOUNTING_INFORMATION lpJobObjectInfo,
+            uint cbJobObjectInfoLength,
+            out uint lpReturnLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool MoveFileExW(
+            string lpExistingFileName,
+            string lpNewFileName,
+            uint dwFlags);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -302,7 +334,7 @@ namespace AgyGuard
 
                     int maxParallel = GetMaxParallel();
                     bool semCreated;
-                    parallelSemaphore = new Semaphore(maxParallel, maxParallel, ParallelSemaphoreName, out semCreated);
+                    parallelSemaphore = new Semaphore(maxParallel, maxParallel, GetParallelSemaphoreName(), out semCreated);
                     try
                     {
                         semaphoreOwned = parallelSemaphore.WaitOne(0, false);
@@ -431,14 +463,22 @@ namespace AgyGuard
                 string argsPreview = BuildArgsPreview(strippedArgs);
                 string integrityLabel = useLowIntegrity ? "low" : "default";
                 string cwd = Environment.CurrentDirectory;
+                string runIdHint = GetEnvTrimmed("AGY_GUARD_RUN_ID");
+                if (string.IsNullOrEmpty(runIdHint))
+                {
+                    runIdHint = GetEnvTrimmed("AGENT_MCP_RUN_ID");
+                }
+                string wrapperHint = GetEnvTrimmed("AGY_GUARD_WRAPPER");
 
-                WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "running", null);
+                WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, null, argsPreview, integrityLabel, "running", null, runIdHint, wrapperHint);
 
                 if (ResumeThread(pi.hThread) == unchecked((uint)-1))
                 {
                     int err = Marshal.GetLastWin32Error();
                     TerminateJobObject(hJob, 1);
-                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "exited", 1);
+                    WaitForJobEmpty(hJob, 5000);
+                    string endedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, endedUtc, argsPreview, integrityLabel, "exited", 1, runIdHint, wrapperHint);
                     Console.Error.WriteLine("agy-guard: ResumeThread failed (" + err + ")");
                     return 1;
                 }
@@ -447,13 +487,16 @@ namespace AgyGuard
                 pi.hThread = IntPtr.Zero;
 
                 int maxSeconds = GetMaxSeconds();
+                Stopwatch wallClock = Stopwatch.StartNew();
                 uint waitResult = WaitProcessWithTimeout(pi.hProcess, maxSeconds);
 
                 if (waitResult == WAIT_TIMEOUT)
                 {
                     TerminateJobObject(hJob, 124);
                     WaitForSingleObject(pi.hProcess, 5000);
-                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "exited", 124);
+                    WaitForJobEmpty(hJob, 5000);
+                    string endedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, endedUtc, argsPreview, integrityLabel, "exited", 124, runIdHint, wrapperHint);
                     Console.Error.WriteLine("agy-guard: wall-clock limit reached, process tree terminated");
                     return 124;
                 }
@@ -462,9 +505,22 @@ namespace AgyGuard
                 {
                     int err = Marshal.GetLastWin32Error();
                     TerminateJobObject(hJob, 1);
-                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "exited", 1);
+                    WaitForJobEmpty(hJob, 5000);
+                    string endedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, endedUtc, argsPreview, integrityLabel, "exited", 1, runIdHint, wrapperHint);
                     Console.Error.WriteLine("agy-guard: WaitForSingleObject failed (" + err + ")");
                     return 1;
+                }
+
+                long remainingMs = Math.Max(0L, (long)maxSeconds * 1000L - wallClock.ElapsedMilliseconds);
+                if (!WaitForJobEmpty(hJob, remainingMs))
+                {
+                    TerminateJobObject(hJob, 124);
+                    WaitForJobEmpty(hJob, 5000);
+                    string endedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                    WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, endedUtc, argsPreview, integrityLabel, "exited", 124, runIdHint, wrapperHint);
+                    Console.Error.WriteLine("agy-guard: wall-clock limit reached waiting for job processes, process tree terminated");
+                    return 124;
                 }
 
                 uint rawExitCode;
@@ -473,7 +529,8 @@ namespace AgyGuard
                     rawExitCode = 1;
                 }
                 int exitCode = unchecked((int)rawExitCode);
-                WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, argsPreview, integrityLabel, "exited", exitCode);
+                string normalEndedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+                WriteStateFile(stateFilePath, guardPid, pi.dwProcessId, cwd, startedUtc, normalEndedUtc, argsPreview, integrityLabel, "exited", exitCode, runIdHint, wrapperHint);
                 return exitCode;
             }
             finally
@@ -551,9 +608,70 @@ namespace AgyGuard
             return sb.ToString();
         }
 
+        private static string GetLockNamespace()
+        {
+            string ns = Environment.GetEnvironmentVariable("AGY_GUARD_LOCK_NAMESPACE");
+            if (string.IsNullOrEmpty(ns))
+            {
+                return string.Empty;
+            }
+            ns = ns.Trim().Replace("\\", "_").Replace("/", "_");
+            return ns;
+        }
+
         private static string GetWorkspaceMutexName()
         {
-            return WorkspaceMutexPrefix + GetWorkspaceKey(Environment.CurrentDirectory);
+            string ns = GetLockNamespace();
+            string key = GetWorkspaceKey(Environment.CurrentDirectory);
+            if (string.IsNullOrEmpty(ns))
+            {
+                return WorkspaceMutexPrefix + key;
+            }
+            return @"Local\" + ns + "-AgyGuard-" + key;
+        }
+
+        private static string GetParallelSemaphoreName()
+        {
+            string ns = GetLockNamespace();
+            if (string.IsNullOrEmpty(ns))
+            {
+                return ParallelSemaphoreName;
+            }
+            return @"Local\" + ns + "-AgyGuardParallel";
+        }
+
+        private static string GetEnvTrimmed(string name)
+        {
+            string val = Environment.GetEnvironmentVariable(name);
+            return string.IsNullOrEmpty(val) ? null : val.Trim();
+        }
+
+        private static bool WaitForJobEmpty(IntPtr hJob, long timeoutMs)
+        {
+            if (hJob == IntPtr.Zero)
+            {
+                return true;
+            }
+            Stopwatch sw = Stopwatch.StartNew();
+            uint infoSize = (uint)Marshal.SizeOf(typeof(JOBOBJECT_BASIC_ACCOUNTING_INFORMATION));
+            while (true)
+            {
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acct;
+                uint retLen;
+                if (!QueryInformationJobObject(hJob, JobObjectBasicAccountingInformation, out acct, infoSize, out retLen))
+                {
+                    return true;
+                }
+                if (acct.ActiveProcesses == 0)
+                {
+                    return true;
+                }
+                if (sw.ElapsedMilliseconds >= timeoutMs)
+                {
+                    return false;
+                }
+                Thread.Sleep(25);
+            }
         }
 
         private static int GetMaxParallel()
@@ -891,10 +1009,13 @@ namespace AgyGuard
             int childPid,
             string cwd,
             string startedUtc,
+            string endedUtc,
             string argsPreview,
             string integrity,
             string state,
-            int? exitCode)
+            int? exitCode,
+            string runIdHint,
+            string wrapperHint)
         {
             try
             {
@@ -904,13 +1025,22 @@ namespace AgyGuard
                 sb.Append("  \"child_pid\": ").Append(childPid).Append(",\n");
                 sb.Append("  \"cwd\": \"").Append(JsonEscape(cwd)).Append("\",\n");
                 sb.Append("  \"started_utc\": \"").Append(JsonEscape(startedUtc)).Append("\",\n");
+                sb.Append("  \"ended_utc\": ").Append(endedUtc != null ? "\"" + JsonEscape(endedUtc) + "\"" : "null").Append(",\n");
                 sb.Append("  \"args_preview\": \"").Append(JsonEscape(argsPreview)).Append("\",\n");
                 sb.Append("  \"integrity\": \"").Append(JsonEscape(integrity)).Append("\",\n");
                 sb.Append("  \"state\": \"").Append(JsonEscape(state)).Append("\",\n");
-                sb.Append("  \"exit_code\": ").Append(exitCode.HasValue ? exitCode.Value.ToString() : "null").Append("\n");
+                sb.Append("  \"exit_code\": ").Append(exitCode.HasValue ? exitCode.Value.ToString() : "null").Append(",\n");
+                sb.Append("  \"run_id\": ").Append(!string.IsNullOrEmpty(runIdHint) ? "\"" + JsonEscape(runIdHint) + "\"" : "null").Append(",\n");
+                sb.Append("  \"wrapper\": ").Append(!string.IsNullOrEmpty(wrapperHint) ? "\"" + JsonEscape(wrapperHint) + "\"" : "null").Append("\n");
                 sb.Append("}\n");
 
-                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+                string tmpPath = path + ".tmp." + guardPid;
+                File.WriteAllText(tmpPath, sb.ToString(), new UTF8Encoding(false));
+                if (!MoveFileExW(tmpPath, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                {
+                    File.Copy(tmpPath, path, true);
+                    File.Delete(tmpPath);
+                }
             }
             catch (Exception ex)
             {

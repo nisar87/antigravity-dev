@@ -1,0 +1,1040 @@
+{
+  "languages": {
+    "csharp": {
+      "symbols": [
+        {
+          "symbol": "SaveAsync",
+          "category": "di",
+          "true_callers": [
+            "src/api/OrderController.cs",
+            "src/workers/OrderProcessor.cs",
+            "tests/OrderProcessorTest.cs"
+          ],
+          "implementations": [
+            "src/contracts/IStorage.cs",
+            "src/impl/MemoryStorage.cs",
+            "src/impl/SqlStorage.cs"
+          ],
+          "graphify_callers": {
+            "query_arg": "src/contracts/IStorage.cs:SaveAsync",
+            "ambiguous_initial": true,
+            "predicted_files": [
+              "src/api/OrderController.cs",
+              "src/workers/OrderProcessor.cs"
+            ],
+            "context_bytes": 215,
+            "capped_8000_bytes": 215,
+            "elapsed_s": 1.0284,
+            "tp": 2,
+            "fp": 0,
+            "fn": 1,
+            "precision": 1.0,
+            "recall": 0.6667
+          },
+          "graphify_query": {
+            "context_bytes": 12574,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 2.8496,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/OrderController.cs",
+              "src/workers/OrderProcessor.cs",
+              "tests/OrderProcessorTest.cs"
+            ],
+            "context_bytes": 227,
+            "capped_8000_bytes": 227,
+            "elapsed_s": 0.1902,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "ProcessOrderAsync",
+          "category": "async",
+          "true_callers": [
+            "src/api/OrderController.cs",
+            "tests/OrderProcessorTest.cs"
+          ],
+          "implementations": [
+            "src/workers/OrderProcessor.cs"
+          ],
+          "graphify_callers": {
+            "query_arg": "ProcessOrderAsync",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/api/OrderController.cs",
+              "tests/OrderProcessorTest.cs"
+            ],
+            "context_bytes": 211,
+            "capped_8000_bytes": 211,
+            "elapsed_s": 1.3252,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 12717,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 2.9923,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/OrderController.cs",
+              "tests/OrderProcessorTest.cs"
+            ],
+            "context_bytes": 164,
+            "capped_8000_bytes": 164,
+            "elapsed_s": 0.1411,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "HandleOrderCreated",
+          "category": "event_handler",
+          "true_callers": [
+            "src/di/ServiceRegistry.cs",
+            "tests/EventBusTest.cs"
+          ],
+          "implementations": [
+            "src/events/OrderAuditHandler.cs"
+          ],
+          "graphify_callers": {
+            "query_arg": "HandleOrderCreated",
+            "ambiguous_initial": false,
+            "predicted_files": [],
+            "context_bytes": 85,
+            "capped_8000_bytes": 85,
+            "elapsed_s": 1.1435,
+            "tp": 0,
+            "fp": 0,
+            "fn": 2,
+            "precision": 0.0,
+            "recall": 0.0
+          },
+          "graphify_query": {
+            "context_bytes": 7264,
+            "capped_8000_bytes": 7264,
+            "elapsed_s": 2.2386,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/di/ServiceRegistry.cs",
+              "tests/EventBusTest.cs"
+            ],
+            "context_bytes": 173,
+            "capped_8000_bytes": 173,
+            "elapsed_s": 0.0972,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "ExecuteAudit",
+          "category": "dynamic_ref",
+          "true_callers": [
+            "src/api/OrderController.cs",
+            "tests/PluginLoaderTest.cs"
+          ],
+          "implementations": [
+            "src/plugins/AuditPlugin.cs"
+          ],
+          "graphify_callers": {
+            "query_arg": "ExecuteAudit",
+            "ambiguous_initial": false,
+            "predicted_files": [],
+            "context_bytes": 85,
+            "capped_8000_bytes": 85,
+            "elapsed_s": 1.11,
+            "tp": 0,
+            "fp": 0,
+            "fn": 2,
+            "precision": 0.0,
+            "recall": 0.0
+          },
+          "graphify_query": {
+            "context_bytes": 616,
+            "capped_8000_bytes": 616,
+            "elapsed_s": 2.6039,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/OrderController.cs",
+              "tests/PluginLoaderTest.cs"
+            ],
+            "context_bytes": 264,
+            "capped_8000_bytes": 264,
+            "elapsed_s": 0.0922,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "CalculateTotal",
+          "category": "direct",
+          "true_callers": [
+            "src/utils/InvoiceBuilder.cs",
+            "src/workers/OrderProcessor.cs",
+            "tests/PriceCalculatorTest.cs"
+          ],
+          "implementations": [
+            "src/utils/PriceCalculator.cs"
+          ],
+          "graphify_callers": {
+            "query_arg": "CalculateTotal",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/utils/InvoiceBuilder.cs",
+              "src/workers/OrderProcessor.cs",
+              "tests/PriceCalculatorTest.cs"
+            ],
+            "context_bytes": 276,
+            "capped_8000_bytes": 276,
+            "elapsed_s": 1.1829,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 4727,
+            "capped_8000_bytes": 4727,
+            "elapsed_s": 2.6504,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/utils/InvoiceBuilder.cs",
+              "src/workers/OrderProcessor.cs",
+              "tests/PriceCalculatorTest.cs"
+            ],
+            "context_bytes": 334,
+            "capped_8000_bytes": 334,
+            "elapsed_s": 0.1278,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        }
+      ],
+      "graphify_avg_precision": 0.6,
+      "graphify_avg_recall": 0.5333,
+      "graphify_total_bytes": 872,
+      "grep_avg_precision": 1.0,
+      "grep_avg_recall": 1.0,
+      "grep_total_bytes": 1162
+    },
+    "kotlin": {
+      "symbols": [
+        {
+          "symbol": "saveAsync",
+          "category": "di",
+          "true_callers": [
+            "src/api/OrderController.kt",
+            "src/workers/OrderProcessor.kt",
+            "tests/OrderProcessorTest.kt"
+          ],
+          "implementations": [
+            "src/contracts/Storage.kt",
+            "src/impl/MemoryStorage.kt",
+            "src/impl/SqlStorage.kt"
+          ],
+          "graphify_callers": {
+            "query_arg": "src/contracts/Storage.kt:saveAsync",
+            "ambiguous_initial": true,
+            "predicted_files": [
+              "src/api/OrderController.kt",
+              "src/workers/OrderProcessor.kt"
+            ],
+            "context_bytes": 186,
+            "capped_8000_bytes": 186,
+            "elapsed_s": 1.0651,
+            "tp": 2,
+            "fp": 0,
+            "fn": 1,
+            "precision": 1.0,
+            "recall": 0.6667
+          },
+          "graphify_query": {
+            "context_bytes": 393,
+            "capped_8000_bytes": 393,
+            "elapsed_s": 2.2058,
+            "returncode": 3
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/OrderController.kt",
+              "src/workers/OrderProcessor.kt",
+              "tests/OrderProcessorTest.kt"
+            ],
+            "context_bytes": 192,
+            "capped_8000_bytes": 192,
+            "elapsed_s": 0.1022,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "processOrderAsync",
+          "category": "async",
+          "true_callers": [
+            "src/api/OrderController.kt",
+            "tests/OrderProcessorTest.kt"
+          ],
+          "implementations": [
+            "src/workers/OrderProcessor.kt"
+          ],
+          "graphify_callers": {
+            "query_arg": "processOrderAsync",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/api/OrderController.kt",
+              "tests/OrderProcessorTest.kt"
+            ],
+            "context_bytes": 178,
+            "capped_8000_bytes": 178,
+            "elapsed_s": 1.1153,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 13108,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 3.0658,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/OrderController.kt",
+              "tests/OrderProcessorTest.kt"
+            ],
+            "context_bytes": 141,
+            "capped_8000_bytes": 141,
+            "elapsed_s": 0.1142,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "handleOrderCreated",
+          "category": "event_handler",
+          "true_callers": [
+            "src/di/ServiceRegistry.kt",
+            "tests/EventBusTest.kt"
+          ],
+          "implementations": [
+            "src/events/OrderAuditHandler.kt"
+          ],
+          "graphify_callers": {
+            "query_arg": "handleOrderCreated",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/di/ServiceRegistry.kt",
+              "tests/EventBusTest.kt"
+            ],
+            "context_bytes": 174,
+            "capped_8000_bytes": 174,
+            "elapsed_s": 1.2496,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 10958,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 2.838,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/di/ServiceRegistry.kt",
+              "tests/EventBusTest.kt"
+            ],
+            "context_bytes": 189,
+            "capped_8000_bytes": 189,
+            "elapsed_s": 0.1482,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "executeAudit",
+          "category": "dynamic_ref",
+          "true_callers": [
+            "src/api/OrderController.kt",
+            "tests/PluginLoaderTest.kt"
+          ],
+          "implementations": [
+            "src/plugins/AuditPlugin.kt"
+          ],
+          "graphify_callers": {
+            "query_arg": "executeAudit",
+            "ambiguous_initial": false,
+            "predicted_files": [],
+            "context_bytes": 85,
+            "capped_8000_bytes": 85,
+            "elapsed_s": 1.0919,
+            "tp": 0,
+            "fp": 0,
+            "fn": 2,
+            "precision": 0.0,
+            "recall": 0.0
+          },
+          "graphify_query": {
+            "context_bytes": 583,
+            "capped_8000_bytes": 583,
+            "elapsed_s": 2.6939,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/OrderController.kt",
+              "tests/PluginLoaderTest.kt"
+            ],
+            "context_bytes": 246,
+            "capped_8000_bytes": 246,
+            "elapsed_s": 0.1443,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "calculateTotal",
+          "category": "direct",
+          "true_callers": [
+            "src/utils/InvoiceBuilder.kt",
+            "src/workers/OrderProcessor.kt",
+            "tests/PriceCalculatorTest.kt"
+          ],
+          "implementations": [
+            "src/utils/PriceCalculator.kt"
+          ],
+          "graphify_callers": {
+            "query_arg": "calculateTotal",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/utils/InvoiceBuilder.kt",
+              "src/workers/OrderProcessor.kt",
+              "tests/PriceCalculatorTest.kt"
+            ],
+            "context_bytes": 229,
+            "capped_8000_bytes": 229,
+            "elapsed_s": 1.3451,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 4252,
+            "capped_8000_bytes": 4252,
+            "elapsed_s": 2.4028,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/utils/InvoiceBuilder.kt",
+              "src/workers/OrderProcessor.kt",
+              "tests/PriceCalculatorTest.kt"
+            ],
+            "context_bytes": 336,
+            "capped_8000_bytes": 336,
+            "elapsed_s": 0.107,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        }
+      ],
+      "graphify_avg_precision": 0.8,
+      "graphify_avg_recall": 0.7333,
+      "graphify_total_bytes": 852,
+      "grep_avg_precision": 1.0,
+      "grep_avg_recall": 1.0,
+      "grep_total_bytes": 1104
+    },
+    "typescript": {
+      "symbols": [
+        {
+          "symbol": "saveAsync",
+          "category": "di",
+          "true_callers": [
+            "src/api/orderController.ts",
+            "src/workers/orderProcessor.ts",
+            "tests/orderProcessor.test.ts"
+          ],
+          "implementations": [
+            "src/contracts/storage.ts",
+            "src/impl/memoryStorage.ts",
+            "src/impl/sqlStorage.ts"
+          ],
+          "graphify_callers": {
+            "query_arg": "src/contracts/storage.ts:saveAsync",
+            "ambiguous_initial": true,
+            "predicted_files": [
+              "src/api/orderController.ts",
+              "src/workers/orderProcessor.ts"
+            ],
+            "context_bytes": 176,
+            "capped_8000_bytes": 176,
+            "elapsed_s": 0.9645,
+            "tp": 2,
+            "fp": 0,
+            "fn": 1,
+            "precision": 1.0,
+            "recall": 0.6667
+          },
+          "graphify_query": {
+            "context_bytes": 393,
+            "capped_8000_bytes": 393,
+            "elapsed_s": 2.116,
+            "returncode": 3
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/orderController.ts",
+              "src/workers/orderProcessor.ts",
+              "tests/orderProcessor.test.ts"
+            ],
+            "context_bytes": 210,
+            "capped_8000_bytes": 210,
+            "elapsed_s": 0.1248,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "processOrder",
+          "category": "async",
+          "true_callers": [
+            "src/api/orderController.ts",
+            "tests/orderProcessor.test.ts"
+          ],
+          "implementations": [
+            "src/workers/orderProcessor.ts"
+          ],
+          "graphify_callers": {
+            "query_arg": "processOrder",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/api/orderController.ts",
+              "tests/orderProcessor.test.ts"
+            ],
+            "context_bytes": 173,
+            "capped_8000_bytes": 173,
+            "elapsed_s": 1.0386,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 14994,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 2.2723,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/orderController.ts",
+              "tests/orderProcessor.test.ts"
+            ],
+            "context_bytes": 141,
+            "capped_8000_bytes": 141,
+            "elapsed_s": 0.1246,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "handleOrderCreated",
+          "category": "event_handler",
+          "true_callers": [
+            "src/di/serviceRegistry.ts",
+            "tests/eventBus.test.ts"
+          ],
+          "implementations": [
+            "src/events/orderAuditHandler.ts"
+          ],
+          "graphify_callers": {
+            "query_arg": "handleOrderCreated",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/di/serviceRegistry.ts",
+              "tests/eventBus.test.ts"
+            ],
+            "context_bytes": 173,
+            "capped_8000_bytes": 173,
+            "elapsed_s": 1.115,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 10682,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 1.9861,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/di/serviceRegistry.ts",
+              "tests/eventBus.test.ts"
+            ],
+            "context_bytes": 187,
+            "capped_8000_bytes": 187,
+            "elapsed_s": 0.0905,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "executeAudit",
+          "category": "dynamic_ref",
+          "true_callers": [
+            "src/api/orderController.ts",
+            "tests/pluginLoader.test.ts"
+          ],
+          "implementations": [
+            "src/plugins/auditPlugin.ts"
+          ],
+          "graphify_callers": {
+            "query_arg": "executeAudit",
+            "ambiguous_initial": false,
+            "predicted_files": [],
+            "context_bytes": 85,
+            "capped_8000_bytes": 85,
+            "elapsed_s": 0.891,
+            "tp": 0,
+            "fp": 0,
+            "fn": 2,
+            "precision": 0.0,
+            "recall": 0.0
+          },
+          "graphify_query": {
+            "context_bytes": 429,
+            "capped_8000_bytes": 429,
+            "elapsed_s": 2.4236,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/orderController.ts",
+              "tests/pluginLoader.test.ts"
+            ],
+            "context_bytes": 251,
+            "capped_8000_bytes": 251,
+            "elapsed_s": 0.1751,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "calculateTotal",
+          "category": "direct",
+          "true_callers": [
+            "src/utils/invoiceBuilder.ts",
+            "src/workers/orderProcessor.ts",
+            "tests/priceCalculator.test.ts"
+          ],
+          "implementations": [
+            "src/utils/priceCalculator.ts"
+          ],
+          "graphify_callers": {
+            "query_arg": "calculateTotal",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/utils/invoiceBuilder.ts",
+              "src/workers/orderProcessor.ts",
+              "tests/priceCalculator.test.ts"
+            ],
+            "context_bytes": 224,
+            "capped_8000_bytes": 224,
+            "elapsed_s": 0.9254,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 9251,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 2.1633,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/utils/invoiceBuilder.ts",
+              "src/workers/orderProcessor.ts",
+              "tests/priceCalculator.test.ts"
+            ],
+            "context_bytes": 531,
+            "capped_8000_bytes": 531,
+            "elapsed_s": 0.1343,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        }
+      ],
+      "graphify_avg_precision": 0.8,
+      "graphify_avg_recall": 0.7333,
+      "graphify_total_bytes": 831,
+      "grep_avg_precision": 1.0,
+      "grep_avg_recall": 1.0,
+      "grep_total_bytes": 1320
+    },
+    "python": {
+      "symbols": [
+        {
+          "symbol": "save_async",
+          "category": "di",
+          "true_callers": [
+            "src/api/order_controller.py",
+            "src/workers/order_processor.py",
+            "tests/test_order_processor.py"
+          ],
+          "implementations": [
+            "src/contracts/storage.py",
+            "src/impl/memory_storage.py",
+            "src/impl/sql_storage.py"
+          ],
+          "graphify_callers": {
+            "query_arg": "src/contracts/storage.py:save_async",
+            "ambiguous_initial": true,
+            "predicted_files": [
+              "src/api/order_controller.py",
+              "src/workers/order_processor.py"
+            ],
+            "context_bytes": 179,
+            "capped_8000_bytes": 179,
+            "elapsed_s": 0.8724,
+            "tp": 2,
+            "fp": 0,
+            "fn": 1,
+            "precision": 1.0,
+            "recall": 0.6667
+          },
+          "graphify_query": {
+            "context_bytes": 402,
+            "capped_8000_bytes": 402,
+            "elapsed_s": 2.2426,
+            "returncode": 3
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/order_controller.py",
+              "src/workers/order_processor.py",
+              "tests/test_order_processor.py"
+            ],
+            "context_bytes": 225,
+            "capped_8000_bytes": 225,
+            "elapsed_s": 0.1423,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "process_order",
+          "category": "async",
+          "true_callers": [
+            "src/api/order_controller.py",
+            "tests/test_order_processor.py"
+          ],
+          "implementations": [
+            "src/workers/order_processor.py"
+          ],
+          "graphify_callers": {
+            "query_arg": "process_order",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/api/order_controller.py",
+              "tests/test_order_processor.py"
+            ],
+            "context_bytes": 176,
+            "capped_8000_bytes": 176,
+            "elapsed_s": 1.017,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 23171,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 2.0041,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/order_controller.py",
+              "tests/test_order_processor.py"
+            ],
+            "context_bytes": 150,
+            "capped_8000_bytes": 150,
+            "elapsed_s": 0.0916,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "handle_order_created",
+          "category": "event_handler",
+          "true_callers": [
+            "src/di/service_registry.py",
+            "tests/test_event_bus.py"
+          ],
+          "implementations": [
+            "src/events/order_audit_handler.py"
+          ],
+          "graphify_callers": {
+            "query_arg": "handle_order_created",
+            "ambiguous_initial": false,
+            "predicted_files": [],
+            "context_bytes": 85,
+            "capped_8000_bytes": 85,
+            "elapsed_s": 1.0547,
+            "tp": 0,
+            "fp": 0,
+            "fn": 2,
+            "precision": 0.0,
+            "recall": 0.0
+          },
+          "graphify_query": {
+            "context_bytes": 22568,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 2.0607,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/di/service_registry.py",
+              "tests/test_event_bus.py"
+            ],
+            "context_bytes": 187,
+            "capped_8000_bytes": 187,
+            "elapsed_s": 0.0884,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "execute_audit",
+          "category": "dynamic_ref",
+          "true_callers": [
+            "src/api/order_controller.py",
+            "tests/test_plugin_loader.py"
+          ],
+          "implementations": [
+            "src/plugins/audit_plugin.py"
+          ],
+          "graphify_callers": {
+            "query_arg": "execute_audit",
+            "ambiguous_initial": false,
+            "predicted_files": [],
+            "context_bytes": 85,
+            "capped_8000_bytes": 85,
+            "elapsed_s": 0.8673,
+            "tp": 0,
+            "fp": 0,
+            "fn": 2,
+            "precision": 0.0,
+            "recall": 0.0
+          },
+          "graphify_query": {
+            "context_bytes": 452,
+            "capped_8000_bytes": 452,
+            "elapsed_s": 2.1191,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/api/order_controller.py",
+              "tests/test_plugin_loader.py"
+            ],
+            "context_bytes": 253,
+            "capped_8000_bytes": 253,
+            "elapsed_s": 0.1192,
+            "tp": 2,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        },
+        {
+          "symbol": "calculate_total",
+          "category": "direct",
+          "true_callers": [
+            "src/utils/invoice_builder.py",
+            "src/workers/order_processor.py",
+            "tests/test_price_calculator.py"
+          ],
+          "implementations": [
+            "src/utils/price_calculator.py"
+          ],
+          "graphify_callers": {
+            "query_arg": "calculate_total",
+            "ambiguous_initial": false,
+            "predicted_files": [
+              "src/utils/invoice_builder.py",
+              "src/workers/order_processor.py",
+              "tests/test_price_calculator.py"
+            ],
+            "context_bytes": 230,
+            "capped_8000_bytes": 230,
+            "elapsed_s": 0.9453,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          },
+          "graphify_query": {
+            "context_bytes": 10352,
+            "capped_8000_bytes": 8000,
+            "elapsed_s": 2.0189,
+            "returncode": 0
+          },
+          "grep_baseline": {
+            "predicted_files": [
+              "src/utils/invoice_builder.py",
+              "src/workers/order_processor.py",
+              "tests/test_price_calculator.py"
+            ],
+            "context_bytes": 531,
+            "capped_8000_bytes": 531,
+            "elapsed_s": 0.0952,
+            "tp": 3,
+            "fp": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0
+          }
+        }
+      ],
+      "graphify_avg_precision": 0.6,
+      "graphify_avg_recall": 0.5333,
+      "graphify_total_bytes": 755,
+      "grep_avg_precision": 1.0,
+      "grep_avg_recall": 1.0,
+      "grep_total_bytes": 1346
+    }
+  },
+  "by_category": {
+    "di": {
+      "count": 4,
+      "graphify_avg_precision": 1.0,
+      "graphify_avg_recall": 0.6667,
+      "grep_avg_precision": 1.0,
+      "grep_avg_recall": 1.0
+    },
+    "async": {
+      "count": 4,
+      "graphify_avg_precision": 1.0,
+      "graphify_avg_recall": 1.0,
+      "grep_avg_precision": 1.0,
+      "grep_avg_recall": 1.0
+    },
+    "event_handler": {
+      "count": 4,
+      "graphify_avg_precision": 0.5,
+      "graphify_avg_recall": 0.5,
+      "grep_avg_precision": 1.0,
+      "grep_avg_recall": 1.0
+    },
+    "dynamic_ref": {
+      "count": 4,
+      "graphify_avg_precision": 0.0,
+      "graphify_avg_recall": 0.0,
+      "grep_avg_precision": 1.0,
+      "grep_avg_recall": 1.0
+    },
+    "direct": {
+      "count": 4,
+      "graphify_avg_precision": 1.0,
+      "graphify_avg_recall": 1.0,
+      "grep_avg_precision": 1.0,
+      "grep_avg_recall": 1.0
+    }
+  },
+  "overall": {
+    "symbol_count": 20,
+    "graphify_avg_precision": 0.7,
+    "graphify_avg_recall": 0.6333,
+    "graphify_total_bytes": 3310,
+    "grep_avg_precision": 1.0,
+    "grep_avg_recall": 1.0,
+    "grep_total_bytes": 4932
+  }
+}

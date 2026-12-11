@@ -4,6 +4,7 @@ All throwaway state lives under %USERPROFILE%\\.antigravity-dev\\test\\ .
 """
 
 import atexit
+import io
 import json
 import os
 import shutil
@@ -12,6 +13,17 @@ import subprocess
 import sys
 import time
 import uuid
+
+_TOOLS_DIR = os.path.join(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")), "plugins", "antigravity-dev", "tools")
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+import agyctl  # noqa: E402
+
+
+def slow(obj):
+    """Mark a test class or method as slow (skipped in --fast, included in --full)."""
+    obj._slow = True
+    return obj
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PLUGIN_ROOT = os.path.join(REPO_ROOT, "plugins", "antigravity-dev")
@@ -22,6 +34,7 @@ TEST_ROOT = os.path.join(
     os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".antigravity-dev", "test"
 )
 RUN_ROOT = os.path.join(TEST_ROOT, "run-{}".format(uuid.uuid4().hex[:8]))
+TEST_LOCK_NAMESPACE = "test-" + os.path.basename(RUN_ROOT)
 LOCK_FIXTURE = os.path.join(TEST_ROOT, "locked-fixture")
 
 
@@ -55,22 +68,49 @@ def rmtree(path):
 atexit.register(rmtree, RUN_ROOT)
 
 
-def ctl_env(data_dir, settings=None, extra=None):
-    env = os.environ.copy()
-    for k in ("AGY_BIN", "AGY_MCP_MODEL", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR",
-              "AGYCTL_SETTINGS", "AGYCTL_ALLOW_POOLS", "AGY_GUARD_ENV_MODE",
-              "AGYCTL_PROCS_JSON", "AGYCTL_SELF_PID"):
-        env.pop(k, None)
-    env["AGYCTL_DATA_DIR"] = data_dir
-    env["AGYCTL_SETTINGS"] = settings or os.path.join(data_dir, "settings.json")
-    env["AGYCTL_AGY"] = MOCK
-    env["AGYCTL_RUNS_DIR"] = os.path.join(data_dir, "runs")
+_ISOLATED_ENV_PREFIXES = ("AGY_", "AGYCTL_", "AGYINST_", "MCP_", "CLAUDE", "AGENT_MCP_")
+
+
+def scrub_host_env(env=None):
+    """Remove host AGY_*, AGYCTL_*, AGYINST_*, MCP_*, AGENT_MCP_*, CLAUDE* / CLAUDECODE vars."""
+    target = os.environ if env is None else env
+    for k in list(target.keys()):
+        if k == "CLAUDECODE" or k.startswith(_ISOLATED_ENV_PREFIXES):
+            target.pop(k, None)
+    return target
+
+
+scrub_host_env(os.environ)
+
+
+def _clean_base_env():
+    return scrub_host_env(os.environ.copy())
+
+
+def clean_env(extra=None):
+    """Return a clean copy of the process environment with isolated prefixes scrubbed."""
+    env = _clean_base_env()
     if extra:
         env.update(extra)
     return env
 
 
-def run_ctl(args, env, timeout=120, cwd=None):
+def ctl_env(data_dir, settings=None, extra=None):
+    env = _clean_base_env()
+    env["AGYCTL_TEST"] = "1"
+    env["AGYCTL_DATA_DIR"] = data_dir
+    env["AGYCTL_SETTINGS"] = settings or os.path.join(data_dir, "settings.json")
+    env["AGYCTL_AGY"] = MOCK
+    env["AGYCTL_RUNS_DIR"] = os.path.join(data_dir, "runs")
+    env["AGYCTL_USAGE_RETRY_DELAYS"] = "0,0"
+    env["AGYCTL_FAKE_REG_JSON"] = json.dumps({"hkcu": {}, "hklm": {}})
+    env.setdefault("AGY_GUARD_LOCK_NAMESPACE", TEST_LOCK_NAMESPACE)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def run_ctl(args, env, timeout=180, cwd=None):
     p = subprocess.run([sys.executable, "-B", AGYCTL] + list(args), env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL)
     data = None
@@ -81,8 +121,52 @@ def run_ctl(args, env, timeout=120, cwd=None):
     return p.returncode, data, p.stdout, p.stderr
 
 
+def run_ctl_inproc(args, env, timeout=None, cwd=None):
+    """Run agyctl.main(args) in-process with isolated env, cwd, and stdio."""
+    old_env = os.environ.copy()
+    old_cwd = os.getcwd()
+    old_stdin, old_stdout, old_stderr = sys.stdin, sys.stdout, sys.stderr
+    old_argv = sys.argv
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    try:
+        os.environ.clear()
+        os.environ.update(env)
+        if cwd:
+            os.chdir(cwd)
+        sys.stdin = io.StringIO("")
+        sys.stdout = out_buf
+        sys.stderr = err_buf
+        sys.argv = [AGYCTL] + list(args)
+        try:
+            rc = agyctl.main(list(args))
+            if rc is None:
+                rc = 0
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+    finally:
+        sys.stdin = old_stdin
+        sys.stdout = old_stdout
+        sys.stderr = old_stderr
+        sys.argv = old_argv
+        try:
+            os.chdir(old_cwd)
+        except OSError:
+            pass
+        os.environ.clear()
+        os.environ.update(old_env)
+    so = out_buf.getvalue()
+    se = err_buf.getvalue()
+    data = None
+    try:
+        data = json.loads(so)
+    except ValueError:
+        pass
+    return rc, data, so, se
+
+
 def git(cwd, *args):
-    return subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, check=False)
+    return subprocess.run(["git", "-C", cwd] + list(args), env=_clean_base_env(), capture_output=True, text=True, check=False)
 
 
 def make_project(scenario=None, with_tests=True, with_config=False):
@@ -119,13 +203,11 @@ def set_scenario(d, scenario):
 
 
 def guard_env(data_dir, extra=None):
-    env = os.environ.copy()
+    env = _clean_base_env()
     env["AGY_GUARD_REAL_AGY"] = sys.executable
     env["AGY_GUARD_TARGET_PREFIX"] = '"{}"'.format(MOCK)
     env["AGY_GUARD_STATE_DIR"] = os.path.join(data_dir, "guard-runs")
-    for k in ("AGY_GUARD_ENV_ALLOW", "AGY_GUARD_ENV_MODE", "AGY_GUARD_MAX_SECONDS", "AGY_GUARD_INTEGRITY",
-              "AGY_GUARD_MAX_PARALLEL", "AGY_GUARD_FORCE_JSON"):
-        env.pop(k, None)
+    env.setdefault("AGY_GUARD_LOCK_NAMESPACE", TEST_LOCK_NAMESPACE)
     if extra:
         env.update(extra)
     return env
@@ -165,17 +247,17 @@ def write_record(runs, rec):
 
 def tasklist_alive(pid):
     """Process existence as seen by tasklist (the brief requires tasklist-based assertions)."""
-    p = subprocess.run(["tasklist", "/FI", "PID eq {}".format(pid), "/FO", "CSV", "/NH"], capture_output=True,
-                       text=True, check=False)
+    p = subprocess.run(["tasklist", "/FI", "PID eq {}".format(pid), "/FO", "CSV", "/NH"], env=_clean_base_env(),
+                       capture_output=True, text=True, check=False)
     return '"{}"'.format(pid) in p.stdout
 
 
-def wait_dead(pids, timeout=15):
+def wait_dead(pids, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not any(tasklist_alive(p) for p in pids):
             return True
-        time.sleep(0.3)
+        time.sleep(0.15)
     return not any(tasklist_alive(p) for p in pids)
 
 
@@ -183,19 +265,31 @@ def read_mock_log(project):
     p = os.path.join(project, ".mock-agy", "log.jsonl")
     if not os.path.isfile(p):
         return []
-    with open(p, encoding="utf-8") as fh:
-        return [json.loads(l) for l in fh if l.strip()]
+    entries = []
+    try:
+        with open(p, encoding="utf-8") as fh:
+            for l in fh:
+                s = l.strip()
+                if not s:
+                    continue
+                try:
+                    entries.append(json.loads(s))
+                except ValueError:
+                    pass
+    except OSError:
+        return []
+    return entries
 
 
-def wait_for_child(project, timeout=15):
+def wait_for_child(project, timeout=90):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for e in read_mock_log(project):
             if "grandchild_pid" in e:
                 return e
-        time.sleep(0.2)
+        time.sleep(0.05)
     return None
 
 
 def kill_tree(pid):
-    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], env=_clean_base_env(), capture_output=True, check=False)

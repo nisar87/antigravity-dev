@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "policy_version": "2026-12-11.1",
+  "status": "proposed",
+  "approved_utc": null,
+  "approved_by": null,
+  "min_sample_size": 3,
+  "min_verified_successes_for_downgrade": 5,
+  "security_categories": [
+    "security",
+    "auth",
+    "guard",
+    "installer",
+    "hooks",
+    "acl",
+    "permissions",
+    "secrets"
+  ],
+  "tier_ladder": [
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh"
+  ],
+  "rules": [
+    {
+      "task_category": "docs",
+      "risk_class": "low",
+      "target_model": "gemini-4-hydrogen-low"
+    },
+    {
+      "task_category": "testing",
+      "risk_class": "low",
+      "target_model": "gemini-4-hydrogen-low"
+    },
+    {
+      "task_category": "general",
+      "risk_class": "low",
+      "target_model": "gemini-4-hydrogen-low"
+    },
+    {
+      "task_category": "feature",
+      "risk_class": "medium",
+      "target_model": "gemini-4-hydrogen-medium"
+    },
+    {
+      "task_category": "bugfix",
+      "risk_class": "medium",
+      "target_model": "gemini-4-hydrogen-medium"
+    },
+    {
+      "task_category": "refactor",
+      "risk_class": "medium",
+      "target_model": "gemini-4-hydrogen-medium"
+    },
+    {
+      "task_category": "security",
+      "risk_class": "high",
+      "target_model": "gemini-4-hydrogen-high"
+    },
+    {
+      "task_category": "*",
+      "risk_class": "high",
+      "target_model": "gemini-4-hydrogen-high"
+    },
+    {
+      "task_category": "*",
+      "risk_class": "medium",
+      "target_model": "gemini-4-hydrogen-medium"
+    },
+    {
+      "task_category": "*",
+      "risk_class": "low",
+      "target_model": "gemini-4-hydrogen-low"
+    }
+  ]
+}

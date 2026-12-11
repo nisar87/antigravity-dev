@@ -1,0 +1,19 @@
+{
+  "extraKnownMarketplaces": {
+    "o1-mkt": {
+      "source": {
+        "source": "directory",
+        "path": "<home>\\.antigravity-dev\\research\\o1\\mkt"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "probe-a@o1-mkt": true
+  },
+  "env": {
+    "PROBE_SETTINGS_ENV": "from-settings-json",
+    "PROBE_RACE": "from-settings-json",
+    "AGY_GUARD": "from-settings-json",
+    "PROBE_SHARED": "from-settings-json"
+  }
+}

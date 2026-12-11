@@ -15,6 +15,7 @@ The following MIT-licensed projects inspired specific design patterns that were 
 - **vibecode** (MIT) — structured JSON output parsing for `agy` dispatches (`AGY_GUARD_FORCE_JSON=1`, `agyctl run-result --from-run`).
 - **claude-orchestrator** (MIT) — token/outcome tracking and compaction capsule concepts.
 - **pragmatic-orchestration** (MIT) — masked-failure pipe lint in `agyctl test` and compaction state preservation.
+- **ponytail** (`DietrichGebert/ponytail`, MIT) — efficiency principles block adapted in the R2 Stage 2 experiment brief variant C (`tests/research/ponytail/`).
 
 ## Third-Party Products Installed by the User
 

@@ -1,0 +1,222 @@
+{
+  "symbols": [
+    {
+      "symbol": "full_dispatch_request",
+      "definition_file": "src/flask/app.py",
+      "graphify_callers": {
+        "ambiguous_initial": false,
+        "files": [
+          "src/flask/app.py"
+        ],
+        "file_count": 1,
+        "context_bytes": 120,
+        "capped_8000_bytes": 120,
+        "elapsed_s": 1.0545,
+        "returncode": 0
+      },
+      "graphify_query": {
+        "context_bytes": 6474,
+        "capped_8000_bytes": 6474,
+        "elapsed_s": 2.2574,
+        "returncode": 0
+      },
+      "grep_baseline": {
+        "files": [
+          "src/flask/app.py",
+          "tests/test_reqctx.py"
+        ],
+        "file_count": 2,
+        "context_bytes": 301,
+        "capped_8000_bytes": 301,
+        "elapsed_s": 0.099
+      }
+    },
+    {
+      "symbol": "make_response",
+      "definition_file": "src/flask/app.py",
+      "graphify_callers": {
+        "ambiguous_initial": true,
+        "files": [
+          "src/flask/app.py"
+        ],
+        "file_count": 1,
+        "context_bytes": 127,
+        "capped_8000_bytes": 127,
+        "elapsed_s": 0.9919,
+        "returncode": 0
+      },
+      "graphify_query": {
+        "context_bytes": 293,
+        "capped_8000_bytes": 293,
+        "elapsed_s": 2.1399,
+        "returncode": 3
+      },
+      "grep_baseline": {
+        "files": [
+          "CHANGES.rst",
+          "docs/api.rst",
+          "docs/quickstart.rst",
+          "src/flask/__init__.py",
+          "src/flask/app.py",
+          "src/flask/helpers.py",
+          "src/flask/wrappers.py",
+          "tests/test_basic.py",
+          "tests/test_helpers.py",
+          "tests/test_views.py"
+        ],
+        "file_count": 10,
+        "context_bytes": 2481,
+        "capped_8000_bytes": 2481,
+        "elapsed_s": 0.1288
+      }
+    },
+    {
+      "symbol": "url_for",
+      "definition_file": "src/flask/helpers.py",
+      "graphify_callers": {
+        "ambiguous_initial": true,
+        "files": [],
+        "file_count": 0,
+        "context_bytes": 85,
+        "capped_8000_bytes": 85,
+        "elapsed_s": 1.1641,
+        "returncode": 0
+      },
+      "graphify_query": {
+        "context_bytes": 269,
+        "capped_8000_bytes": 269,
+        "elapsed_s": 2.4107,
+        "returncode": 3
+      },
+      "grep_baseline": {
+        "files": [
+          "CHANGES.rst",
+          "docs/api.rst",
+          "docs/blueprints.rst",
+          "docs/config.rst",
+          "docs/errorhandling.rst",
+          "docs/logging.rst",
+          "docs/patterns/favicon.rst",
+          "docs/patterns/fileuploads.rst",
+          "docs/patterns/flashing.rst",
+          "docs/patterns/javascript.rst",
+          "docs/patterns/templateinheritance.rst",
+          "docs/patterns/urlprocessors.rst",
+          "docs/patterns/viewdecorators.rst",
+          "docs/patterns/wtforms.rst",
+          "docs/quickstart.rst",
+          "docs/templating.rst",
+          "docs/tutorial/blog.rst",
+          "docs/tutorial/static.rst",
+          "docs/tutorial/templates.rst",
+          "docs/tutorial/views.rst",
+          "docs/views.rst",
+          "examples/celery/src/task_app/templates/index.html",
+          "examples/javascript/js_example/templates/base.html",
+          "examples/javascript/js_example/templates/fetch.html",
+          "examples/javascript/js_example/templates/jquery.html",
+          "examples/javascript/js_example/templates/xhr.html",
+          "examples/tutorial/flaskr/__init__.py",
+          "examples/tutorial/flaskr/auth.py",
+          "examples/tutorial/flaskr/blog.py",
+          "examples/tutorial/flaskr/templates/base.html",
+          "examples/tutorial/flaskr/templates/blog/index.html",
+          "examples/tutorial/flaskr/templates/blog/update.html",
+          "src/flask/__init__.py",
+          "src/flask/app.py",
+          "src/flask/helpers.py",
+          "src/flask/sansio/app.py",
+          "src/flask/sansio/blueprints.py",
+          "src/flask/views.py",
+          "tests/test_appctx.py",
+          "tests/test_basic.py",
+          "tests/test_blueprints.py",
+          "tests/test_converters.py",
+          "tests/test_helpers.py",
+          "tests/test_regression.py",
+          "tests/test_reqctx.py",
+          "tests/test_testing.py"
+        ],
+        "file_count": 46,
+        "context_bytes": 15448,
+        "capped_8000_bytes": 8000,
+        "elapsed_s": 0.1588
+      }
+    },
+    {
+      "symbol": "send_from_directory",
+      "definition_file": "src/flask/helpers.py",
+      "graphify_callers": {
+        "ambiguous_initial": false,
+        "files": [
+          "src/flask/app.py",
+          "src/flask/blueprints.py"
+        ],
+        "file_count": 2,
+        "context_bytes": 176,
+        "capped_8000_bytes": 176,
+        "elapsed_s": 0.9539,
+        "returncode": 0
+      },
+      "graphify_query": {
+        "context_bytes": 35133,
+        "capped_8000_bytes": 8000,
+        "elapsed_s": 2.4579,
+        "returncode": 0
+      },
+      "grep_baseline": {
+        "files": [
+          "CHANGES.rst",
+          "docs/api.rst",
+          "docs/patterns/favicon.rst",
+          "docs/patterns/fileuploads.rst",
+          "src/flask/__init__.py",
+          "src/flask/app.py",
+          "src/flask/blueprints.py",
+          "src/flask/helpers.py",
+          "tests/test_helpers.py"
+        ],
+        "file_count": 9,
+        "context_bytes": 1657,
+        "capped_8000_bytes": 1657,
+        "elapsed_s": 0.137
+      }
+    },
+    {
+      "symbol": "dispatch_request",
+      "definition_file": "src/flask/app.py",
+      "graphify_callers": {
+        "ambiguous_initial": true,
+        "files": [
+          "src/flask/app.py"
+        ],
+        "file_count": 1,
+        "context_bytes": 132,
+        "capped_8000_bytes": 132,
+        "elapsed_s": 1.0095,
+        "returncode": 0
+      },
+      "graphify_query": {
+        "context_bytes": 569,
+        "capped_8000_bytes": 569,
+        "elapsed_s": 2.2695,
+        "returncode": 3
+      },
+      "grep_baseline": {
+        "files": [
+          "docs/async-await.rst",
+          "docs/views.rst",
+          "src/flask/app.py",
+          "src/flask/views.py",
+          "tests/test_async.py",
+          "tests/test_views.py",
+          "tests/type_check/typing_route.py"
+        ],
+        "file_count": 7,
+        "context_bytes": 2059,
+        "capped_8000_bytes": 2059,
+        "elapsed_s": 0.1105
+      }
+    }
+  ]
+}

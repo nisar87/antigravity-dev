@@ -9,6 +9,8 @@ Always save the stop: `CTL state <dir> --status stopped --stop-reason <reason>` 
 | exit 5 no_progress | no change, or the same diff twice: stop, show `next_step`, ask the user |
 | exit 8 / quota_exhausted | stop; show `next_step` with `reset_utc` and local time; never dispatch with force=True; never change billing |
 | security-check exit 9 | do not dispatch; show `next_step` (restart Claude Code if settings were just updated, or fix flagged git config) |
+| hook deny / incident block | hooks are authoritative and must not be bypassed; stop immediately, run `CTL repair --yes` (and restart Claude Desktop/Code) to resolve |
+| exit 10 supervisor lock | another Claude session is already supervising this project: stop and show `next_step`; never run `CTL lock release <dir> --other --i-understand` unless the user explicitly requests it |
 | TAMPERED (`summary`) | state integrity failed: stop, show the `Next:` line (`TAMPERED: ...`), compare `state.json` with mirror before continuing |
 | audit alerts | protected file or state tamper or broken lock: security incident, stop, show evidence |
 | run hangs | the guard kills it at AGY_GUARD_MAX_SECONDS; to stop earlier: `CTL cancel <run_id>` |

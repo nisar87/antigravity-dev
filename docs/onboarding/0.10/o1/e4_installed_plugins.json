@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "plugins": {
+    "probe-b@o1-mkt": [
+      {
+        "scope": "user",
+        "installPath": "<home>\\.antigravity-dev\\research\\o1\\cfg-4\\plugins\\cache\\o1-mkt\\probe-b\\0.1.0",
+        "version": "0.1.0",
+        "installedAt": "2026-12-10T23:57:19.605Z",
+        "lastUpdated": "2026-12-10T23:57:19.605Z",
+        "entryDeclarations": {
+          "strict": true,
+          "relativeSource": "./plugins/probe-b"
+        }
+      }
+    ],
+    "probe-a@o1-mkt": [
+      {
+        "scope": "user",
+        "installPath": "<home>\\.antigravity-dev\\research\\o1\\cfg-4\\plugins\\cache\\o1-mkt\\probe-a\\0.1.0",
+        "version": "0.1.0",
+        "installedAt": "2026-12-10T23:57:19.936Z",
+        "lastUpdated": "2026-12-10T23:57:19.936Z",
+        "auto": true,
+        "entryDeclarations": {
+          "strict": true,
+          "relativeSource": "./plugins/probe-a"
+        }
+      }
+    ]
+  }
+}

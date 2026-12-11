@@ -1,0 +1,50 @@
+{
+  "roots_checked": [
+    "<home>\\.cache",
+    "<home>\\.config",
+    "<home>\\AppData\\Roaming",
+    "<home>\\AppData\\Local",
+    "<home>\\.claude"
+  ],
+  "diff": {
+    "<home>\\AppData\\Local": {
+      "added": [
+        "Temp/190095de-bf46-4c1a-9e5e-baaae82b1fb7.tmp",
+        "Temp/1e8b0bec-c96a-408a-83cb-a44dc2087daa.tmp",
+        "Temp/6dec3cd8-c7dc-4726-834b-fed635cc5ee2.tmp",
+        "Temp/a506a4b5-0870-4f69-bd6e-0d7d109cc813.tmp",
+        "Temp/f1115248-cebf-451e-af13-b639dc33004b.tmp",
+        "Temp/mat-debug-27944.log"
+      ],
+      "removed": [
+        "Temp/032e95da-128a-4ffc-bdeb-ea3d252c0295.tmp",
+        "Temp/0e717f20-31b4-416a-8060-e02510e75b8a.tmp",
+        "Temp/1e22a99c-b378-434e-98e1-4df437e8d621.tmp",
+        "Temp/33454a5c-fb16-4521-a96b-c84c0465c008.tmp",
+        "Temp/4d8ed9f2-ceaf-49ac-a356-15cfed2d136c.tmp",
+        "Temp/c0efa993-4667-4273-bc40-a3e35bf93b1d.tmp",
+        "Temp/f5c6ae02-a8a5-4783-9ebe-9ef67b845b7d.tmp"
+      ],
+      "changed": [
+        "D3DSCache",
+        "OrbitDrive/agent",
+        "Temp",
+        "VoxStride",
+        "VoxStride/tasks.json"
+      ]
+    },
+    "<home>\\.claude": {
+      "added": [
+        "backups/.claude.json.backup.1796926320556"
+      ],
+      "removed": [
+        "backups/.claude.json.backup.1796925195852"
+      ],
+      "changed": [
+        ".last-cleanup",
+        "backups",
+        "plugins/store"
+      ]
+    }
+  }
+}

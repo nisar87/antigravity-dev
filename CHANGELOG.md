@@ -2,6 +2,14 @@
 
 All notable changes to `antigravity-dev` are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Quota-read bounded retry (`agyctl.py`)**: `fetch_usage` retries transient `agy usage --json` failures or `"unknown"` responses up to 2 times (3 attempts total; 5 s then 15 s backoff, overridable via `AGYCTL_USAGE_RETRY_DELAYS`), recording `attempts` and per-attempt `errors`. Known usage below reserve or exhausted blocks immediately with 1 attempt and no delay; all-failed reads still fail closed (`quota_unknown`, `quota-gate` exit `8`).
+
+### Research (0.10)
+- **Research closed (`D-R1`–`D-R3`)**: Graphify (`0.9.129`) rejected at Stage 1 (`D-R1`); Ponytail 10-point efficiency principles evaluated in 48 real paired runs and not integrated (`D-R2`); synthetic optimization experiments closed (`D-R3`). See [docs/research/0.10/README.md](docs/research/0.10/README.md).
+
 ## [0.9.0] - 2026-12-10 (Beta, Supervised Mode)
 
 Initial public beta release of `antigravity-dev` for Windows 10/11.

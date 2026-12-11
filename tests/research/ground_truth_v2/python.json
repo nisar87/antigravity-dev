@@ -1,0 +1,69 @@
+{
+  "language": "python",
+  "symbols": [
+    {
+      "symbol": "save_async",
+      "category": "di",
+      "definition_file": "src/contracts/storage.py",
+      "true_callers": [
+        "src/api/order_controller.py",
+        "src/workers/order_processor.py",
+        "tests/test_order_processor.py"
+      ],
+      "implementations": [
+        "src/contracts/storage.py",
+        "src/impl/memory_storage.py",
+        "src/impl/sql_storage.py"
+      ]
+    },
+    {
+      "symbol": "process_order",
+      "category": "async",
+      "definition_file": "src/workers/order_processor.py",
+      "true_callers": [
+        "src/api/order_controller.py",
+        "tests/test_order_processor.py"
+      ],
+      "implementations": [
+        "src/workers/order_processor.py"
+      ]
+    },
+    {
+      "symbol": "handle_order_created",
+      "category": "event_handler",
+      "definition_file": "src/events/order_audit_handler.py",
+      "true_callers": [
+        "src/di/service_registry.py",
+        "tests/test_event_bus.py"
+      ],
+      "implementations": [
+        "src/events/order_audit_handler.py"
+      ]
+    },
+    {
+      "symbol": "execute_audit",
+      "category": "dynamic_ref",
+      "definition_file": "src/plugins/audit_plugin.py",
+      "true_callers": [
+        "src/api/order_controller.py",
+        "tests/test_plugin_loader.py"
+      ],
+      "implementations": [
+        "src/plugins/audit_plugin.py"
+      ]
+    },
+    {
+      "symbol": "calculate_total",
+      "category": "direct",
+      "definition_file": "src/utils/price_calculator.py",
+      "true_callers": [
+        "src/utils/invoice_builder.py",
+        "src/workers/order_processor.py",
+        "tests/test_price_calculator.py"
+      ],
+      "implementations": [
+        "src/utils/price_calculator.py"
+      ]
+    }
+  ]
+}

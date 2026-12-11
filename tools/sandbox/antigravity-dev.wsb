@@ -1,0 +1,22 @@
+<Configuration>
+  <!-- Replace C:\path\to\antigravity-dev-plugin with your local repo path before opening.
+       Ensure dist\ (built via tools/make_release.py) and sandbox-evidence\ exist first. -->
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\path\to\antigravity-dev-plugin\dist</HostFolder>
+      <SandboxFolder>C:\agd</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\path\to\antigravity-dev-plugin\sandbox-evidence</HostFolder>
+      <SandboxFolder>C:\evidence</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <Networking>Enable</Networking>
+  <ClipboardRedirection>Enable</ClipboardRedirection>
+  <MemoryInMB>8192</MemoryInMB>
+  <LogonCommand>
+    <Command>powershell.exe -NoExit -NoProfile -Command "$zip = Get-ChildItem 'C:\agd\antigravity-dev-*.zip' -ErrorAction SilentlyContinue | Select-Object -First 1; $zName = if ($zip) { $zip.Name } else { 'antigravity-dev-&lt;tag&gt;.zip' }; Write-Host '=== Antigravity Dev O3 Windows Sandbox ===' -ForegroundColor Cyan; Write-Host 'Mapped folders: C:\agd (read-only dist) | C:\evidence (writable host sandbox-evidence)'; Write-Host ''; Write-Host '1. Run the ONE install command:'; Write-Host ('   powershell -NoProfile -ExecutionPolicy Bypass -File C:\agd\install.ps1 -ArchivePath C:\agd\' + $zName) -ForegroundColor Yellow; Write-Host ''; Write-Host '2. Note: winget may be absent in Sandbox (install App Installer from Microsoft Store if prompted).'; Write-Host '3. After install: launch antigravity-dev, follow S1 in O3-TEST-PLAN.md, and save evidence to C:\evidence.'"</Command>
+  </LogonCommand>
+</Configuration>

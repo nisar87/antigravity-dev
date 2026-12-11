@@ -1,0 +1,16 @@
+{
+  "ok": false,
+  "planned": 48,
+  "executed": 5,
+  "skipped": 0,
+  "executed_ids": [
+    "ts_fix_2-A-1",
+    "ts_fix_2-C-1",
+    "ts_feat_2-C-1",
+    "ts_feat_2-A-1",
+    "py_fix_1-A-1"
+  ],
+  "skipped_ids": [],
+  "stopped_reason": "quota_gate",
+  "results_dir": "<home>\\.antigravity-dev\\research\\r2\\results"
+}

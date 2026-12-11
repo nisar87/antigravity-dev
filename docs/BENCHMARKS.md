@@ -14,6 +14,7 @@ Source: [docs/evidence/real/NU-RESULTS.md](evidence/real/NU-RESULTS.md) (Windows
 
 Source: [docs/evidence/agy-json-probe.json](evidence/agy-json-probe.json).
 - **Trivial `agy` JSON probe** (`"OK"` response, 1 turn, 2.47 s): **9,905 input tokens**, 20 output tokens, 18 thinking tokens (9,925 total).
+- **Token accounting rule**: `agy` `total_tokens = input_tokens + output_tokens`; `thinking_tokens` are reported separately and must never be added to `total_tokens`.
 
 ## 2. Development Quota Consumption
 

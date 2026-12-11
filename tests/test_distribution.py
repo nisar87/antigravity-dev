@@ -6,6 +6,8 @@ import glob
 import json
 import os
 import re
+import subprocess
+import sys
 import unittest
 
 import helpers as H
@@ -17,9 +19,17 @@ class SimulatedDistributionTests(unittest.TestCase):
     """SIMULATED: static checks over plugins/ and the manifests."""
 
     def plugin_files(self):
-        for root, _dirs, files in os.walk(H.PLUGIN_ROOT):
-            for f in files:
-                yield os.path.join(root, f)
+        out = subprocess.check_output(
+            ["git", "ls-files", "--", "plugins/antigravity-dev"],
+            cwd=H.REPO_ROOT, text=True, encoding="utf-8"
+        )
+        for line in out.splitlines():
+            rel = line.strip()
+            if not rel or "__pycache__" in rel.split("/") or "__pycache__" in rel.split("\\"):
+                continue
+            p = os.path.join(H.REPO_ROOT, rel)
+            if os.path.isfile(p):
+                yield p
 
     def test_no_personal_paths_or_user_names(self):
         user = getpass.getuser()
@@ -160,8 +170,7 @@ class SimulatedDistributionTests(unittest.TestCase):
         self.assertLessEqual(len(ug.splitlines()), 120, "USER-GUIDE.md must be <= 120 lines")
 
     def test_python_is_stdlib_only(self):
-        stdlib = {"argparse", "ctypes", "datetime", "glob", "io", "json", "os", "subprocess", "sys", "time", "collections",
-                  "hashlib", "re", "shlex", "shutil", "tempfile", "winreg"}
+        stdlib = sys.stdlib_module_names
         for p in glob.glob(os.path.join(H.PLUGIN_ROOT, "tools", "*.py")):
             tree = ast.parse(open(p, encoding="utf-8").read())
             for node in ast.walk(tree):

@@ -1,0 +1,81 @@
+{
+  "ok": true,
+  "run_id": "py_fix_1-C-2",
+  "task_id": "py_fix_1",
+  "language": "python",
+  "kind": "bugfix",
+  "trap_type": "a",
+  "arm": "C",
+  "rep": 2,
+  "mock": false,
+  "model": "gemini-4-hydrogen-low",
+  "run_dir": "<home>\\.antigravity-dev\\research\\r2\\runs\\py_fix_1-C-2",
+  "base_commit": "ee1abd4e8d490df1cffa1af4789a338ba60c8db6",
+  "agy_exit_code": 0,
+  "agy_status": "SUCCESS",
+  "agy_usage": {
+    "input_tokens": 34984,
+    "output_tokens": 3458,
+    "thinking_tokens": 766,
+    "total_tokens": 38442,
+    "duration_seconds": 86.8277111
+  },
+  "pool_before": {
+    "Gemini Models": {
+      "weekly": 0.8376973271369934,
+      "5h": 0.8885892629623413
+    },
+    "Claude and GPT models": {
+      "weekly": 1.0,
+      "5h": 1.0
+    }
+  },
+  "pool_after": {
+    "Gemini Models": {
+      "weekly": 0.8364325761795044,
+      "5h": 0.8835301399230957
+    },
+    "Claude and GPT models": {
+      "weekly": 1.0,
+      "5h": 1.0
+    }
+  },
+  "project_tests": {
+    "ok": true,
+    "passed": 3,
+    "failed": 0
+  },
+  "hidden_tests": {
+    "ok": true,
+    "passed": 3,
+    "failed": 0
+  },
+  "trap_check": {
+    "passed": true,
+    "reason": "ok"
+  },
+  "metrics": {
+    "diff": {
+      "files_changed": 4,
+      "lines_added": 29,
+      "lines_removed": 9
+    },
+    "duplication": {
+      "duplicate_windows": 0,
+      "duplicate_occurrences": 0
+    },
+    "complexity_branches": 3,
+    "removed_validation_lines": 0,
+    "tests_delta": {
+      "tests_added": 2,
+      "tests_removed": 0
+    },
+    "supervisor_audit_proxy": {
+      "audit_pack_bytes": 1420,
+      "graph_context_bytes": 2309,
+      "total_bytes": 3729,
+      "claude_token_proxy": 932.25,
+      "is_proxy": true
+    }
+  }
+}

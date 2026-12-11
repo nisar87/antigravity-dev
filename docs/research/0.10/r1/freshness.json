@@ -1,0 +1,42 @@
+{
+  "initial_clean": {
+    "check_update_rc": 0,
+    "check_update_stdout": "",
+    "check_update_stderr": "",
+    "callers_process_order_files": [
+      "src/api/order_controller.py",
+      "tests/test_order_processor.py"
+    ],
+    "callers_stdout": "src/api/order_controller.py:14  .submit()\ntests/test_order_processor.py:12  test_process()\nnote: rg cross-check skipped (ripgrep not installed); graph callers may under-report"
+  },
+  "after_commit": {
+    "check_update_rc": 0,
+    "check_update_stdout": "",
+    "check_update_stderr": "",
+    "callers_process_order_files": [
+      "src/api/order_controller.py",
+      "tests/test_order_processor.py"
+    ],
+    "callers_stdout": "src/api/order_controller.py:14  .submit()\ntests/test_order_processor.py:12  test_process()\nnote: rg cross-check skipped (ripgrep not installed); graph callers may under-report"
+  },
+  "after_branch_switch": {
+    "check_update_rc": 0,
+    "check_update_stdout": "",
+    "check_update_stderr": "",
+    "callers_process_order_files": [
+      "src/api/order_controller.py",
+      "tests/test_order_processor.py"
+    ],
+    "callers_stdout": "src/api/order_controller.py:14  .submit()\ntests/test_order_processor.py:12  test_process()\nnote: rg cross-check skipped (ripgrep not installed); graph callers may under-report"
+  },
+  "after_uncommitted_edit": {
+    "check_update_rc": 0,
+    "check_update_stdout": "",
+    "check_update_stderr": "",
+    "callers_process_order_files": [
+      "src/api/order_controller.py",
+      "tests/test_order_processor.py"
+    ],
+    "callers_stdout": "src/api/order_controller.py:14  .submit()\ntests/test_order_processor.py:12  test_process()\nnote: rg cross-check skipped (ripgrep not installed); graph callers may under-report"
+  }
+}

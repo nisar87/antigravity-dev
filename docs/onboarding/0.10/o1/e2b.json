@@ -1,0 +1,21 @@
+{
+  "tag": "probe-a",
+  "pid": 38480,
+  "ts": 1796946980.8088214,
+  "cwd": "<home>\\AppData\\Local\\Temp\\antigravity-dev-plugin",
+  "argv": [
+    "<home>\\.antigravity-dev\\research\\o1\\mkt\\probe_mcp.py",
+    "--tag",
+    "probe-a"
+  ],
+  "env": {
+    "AGY_GUARD": "from-settings-json",
+    "CLAUDE_PLUGIN_DATA": "<home>\\.antigravity-dev\\research\\o1\\cfg-1\\plugins\\data\\probe-a-o1-mkt",
+    "CLAUDE_PLUGIN_ROOT": "<home>\\.antigravity-dev\\research\\o1\\mkt\\plugins\\probe-a",
+    "PROBE_CLI_FILE": "from-cli-file",
+    "PROBE_FROM_PLUGIN_A": "from-plugin-a",
+    "PROBE_RACE": "from-cli-file",
+    "PROBE_SETTINGS_ENV": "from-settings-json",
+    "PROBE_SHARED": "from-plugin-a"
+  }
+}

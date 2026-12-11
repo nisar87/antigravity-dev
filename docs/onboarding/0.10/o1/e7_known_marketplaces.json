@@ -1,0 +1,18 @@
+{
+  "antigravity-dev": {
+    "source": {
+      "source": "directory",
+      "path": "<home>\\AppData\\Local\\Temp\\antigravity-dev-plugin"
+    },
+    "installLocation": "<home>\\AppData\\Local\\Temp\\antigravity-dev-plugin",
+    "lastUpdated": "2026-12-10T23:57:46.172Z"
+  },
+  "agent-delegation-mcp": {
+    "source": {
+      "source": "github",
+      "repo": "artcar12/agent-delegation-mcp"
+    },
+    "installLocation": "<home>\\.antigravity-dev\\research\\o1\\cfg-7\\plugins\\marketplaces\\agent-delegation-mcp",
+    "lastUpdated": "2026-12-10T23:58:00.075Z"
+  }
+}

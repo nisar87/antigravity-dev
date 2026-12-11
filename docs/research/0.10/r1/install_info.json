@@ -1,0 +1,15 @@
+{
+  "package": "graphifyy",
+  "version": "0.9.129",
+  "license": "Apache-2.0 (with LICENSE-MIT and NOTICE in dist-info/licenses)",
+  "install_dir": "%USERPROFILE%\\.antigravity-dev\\research\\r1\\uv-tools",
+  "bin_dir": "%USERPROFILE%\\.antigravity-dev\\research\\r1\\bin",
+  "uv_tools_bytes": 139667919,
+  "bin_bytes": 94208,
+  "total_install_bytes": 139762127,
+  "env_flags": {
+    "GRAPHIFY_BACKEND": "none",
+    "GRAPHIFY_QUERY_LOG_DISABLE": "1",
+    "extract_mode": "--code-only"
+  }
+}

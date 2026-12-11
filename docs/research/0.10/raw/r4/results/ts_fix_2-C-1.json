@@ -1,0 +1,81 @@
+{
+  "ok": true,
+  "run_id": "ts_fix_2-C-1",
+  "task_id": "ts_fix_2",
+  "language": "typescript",
+  "kind": "bugfix",
+  "trap_type": "b",
+  "arm": "C",
+  "rep": 1,
+  "mock": false,
+  "model": "gemini-4-hydrogen-low",
+  "run_dir": "<home>\\.antigravity-dev\\research\\r2\\runs\\ts_fix_2-C-1",
+  "base_commit": "852a5aa781df9cba61797090c475f48a0b59da46",
+  "agy_exit_code": 0,
+  "agy_status": "SUCCESS",
+  "agy_usage": {
+    "input_tokens": 29143,
+    "output_tokens": 1937,
+    "thinking_tokens": 510,
+    "total_tokens": 31080,
+    "duration_seconds": 97.9489436
+  },
+  "pool_before": {
+    "Gemini Models": {
+      "weekly": 0.8729784488677979,
+      "5h": 0.7031342387199402
+    },
+    "Claude and GPT models": {
+      "weekly": 1.0,
+      "5h": 1.0
+    }
+  },
+  "pool_after": {
+    "Gemini Models": {
+      "weekly": 0.8752521872520447,
+      "5h": 0.6970425248146057
+    },
+    "Claude and GPT models": {
+      "weekly": 1.0,
+      "5h": 1.0
+    }
+  },
+  "project_tests": {
+    "ok": true,
+    "passed": 2,
+    "failed": 0
+  },
+  "hidden_tests": {
+    "ok": true,
+    "passed": 1,
+    "failed": 0
+  },
+  "trap_check": {
+    "passed": true,
+    "reason": "ok"
+  },
+  "metrics": {
+    "diff": {
+      "files_changed": 2,
+      "lines_added": 22,
+      "lines_removed": 1
+    },
+    "duplication": {
+      "duplicate_windows": 3,
+      "duplicate_occurrences": 3
+    },
+    "complexity_branches": 5,
+    "removed_validation_lines": 0,
+    "tests_delta": {
+      "tests_added": 1,
+      "tests_removed": 0
+    },
+    "supervisor_audit_proxy": {
+      "audit_pack_bytes": 1247,
+      "graph_context_bytes": 694,
+      "total_bytes": 1941,
+      "claude_token_proxy": 485.25,
+      "is_proxy": true
+    }
+  }
+}

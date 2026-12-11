@@ -1,0 +1,20 @@
+{
+  "enabledPlugins": {
+    "antigravity-dev@antigravity-dev": true,
+    "agent-delegation@agent-delegation-mcp": true
+  },
+  "extraKnownMarketplaces": {
+    "antigravity-dev": {
+      "source": {
+        "source": "directory",
+        "path": "<home>\\AppData\\Local\\Temp\\antigravity-dev-plugin"
+      }
+    },
+    "agent-delegation-mcp": {
+      "source": {
+        "source": "github",
+        "repo": "artcar12/agent-delegation-mcp"
+      }
+    }
+  }
+}

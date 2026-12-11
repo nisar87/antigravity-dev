@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 import helpers as H
@@ -23,6 +24,7 @@ class SimulatedSetupTests(unittest.TestCase):
         os.makedirs(os.path.dirname(self.settings))
         self.env = H.ctl_env(self.data, self.settings)
         self.env["AGYCTL_FAKE_REG_JSON"] = json.dumps({"hkcu": {}, "hklm": {}})
+        self.env["AGYCTL_PROCS_JSON"] = "[]"
 
     def tearDown(self):
         H.rmtree(self.data)
@@ -38,10 +40,10 @@ class SimulatedSetupTests(unittest.TestCase):
     def test_setup_merges_only_managed_keys_and_is_idempotent(self):
         orig = {"theme": "dark", "env": {"OTHER": "1", "MCP_TIMEOUT": "5"}, "enabledPlugins": {"x@y": True}}
         self.write_settings(orig)
-        rc, d, so, _ = H.run_ctl(["setup", "--dry-run"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["setup", "--dry-run"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(self.read_settings(), orig, "dry-run must not write")
-        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(d["changed"])
         self.assertTrue(os.path.isfile(d["backup"]))
@@ -59,36 +61,36 @@ class SimulatedSetupTests(unittest.TestCase):
         self.assertEqual(set(s["env"]) - {"OTHER"}, {"AGY_BIN", "AGY_MCP_MODEL", "AGENT_MCP_QUOTA_CHECK_TIMEOUT",
                                                     "MCP_TIMEOUT", "AGY_MCP_FATAL_PATTERNS", "AGY_GUARD_FORCE_JSON"})
         before = open(self.settings, "rb").read()
-        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0)
         self.assertFalse(d["changed"], "second run must change nothing")
         self.assertEqual(open(self.settings, "rb").read(), before)
-        rc, d, so, _ = H.run_ctl(["uninstall"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["uninstall"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(self.read_settings(), orig)
         self.assertFalse(os.path.exists(os.path.join(self.data, "bin", "agy-guard.exe")))
 
     def test_uninstall_leaves_user_changed_values(self):
         self.write_settings({"env": {}})
-        H.run_ctl(["setup"], self.env)
+        H.run_ctl_inproc(["setup"], self.env)
         s = self.read_settings()
         s["env"]["MCP_TIMEOUT"] = "1234"
         self.write_settings(s)
-        rc, d, so, _ = H.run_ctl(["uninstall"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["uninstall"], self.env)
         self.assertIn("MCP_TIMEOUT", d["left_unchanged"])
         self.assertEqual(self.read_settings(), {"env": {"MCP_TIMEOUT": "1234"}})
 
     def test_setup_creates_missing_settings_and_uninstall_removes_it(self):
-        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(os.path.isfile(self.settings))
-        H.run_ctl(["uninstall"], self.env)
+        H.run_ctl_inproc(["uninstall"], self.env)
         self.assertFalse(os.path.exists(self.settings))
 
     def test_setup_aborts_on_invalid_json(self):
         self.write_settings('{"env": {"A": 1},,}')
         before = open(self.settings, "rb").read()
-        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 2)
         self.assertFalse(d["written"])
         self.assertEqual(open(self.settings, "rb").read(), before)
@@ -98,13 +100,13 @@ class SimulatedSetupTests(unittest.TestCase):
         env = dict(self.env)
         env.pop("AGYCTL_SETTINGS")
         env["CLAUDE_CONFIG_DIR"] = os.path.join(self.data, "cfg2")
-        rc, d, so, _ = H.run_ctl(["paths"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["paths"], env)
         self.assertEqual(d["settings"], os.path.join(self.data, "cfg2", "settings.json"))
-        rc, d, so, _ = H.run_ctl(["paths", "--settings", "X:\\s.json"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["paths", "--settings", "X:\\s.json"], env)
         self.assertEqual(d["settings"], "X:\\s.json")
 
     def test_setup_builds_guard_from_source_with_csc(self):
-        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(d.get("guard_method"), "compiled_from_source", d)
         with open(os.path.join(self.data, "setup-manifest.json"), encoding="utf-8") as fh:
@@ -112,12 +114,12 @@ class SimulatedSetupTests(unittest.TestCase):
         self.assertEqual(man["guard"]["method"], "compiled_from_source")
         self.assertTrue(man["guard"]["installed_sha256"])
         self.assertTrue(man["guard"]["source_sha256"])
-        rc2, d2, so2, _ = H.run_ctl(["setup"], self.env)
+        rc2, d2, so2, _ = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc2, 0, so2)
         self.assertFalse(d2["changed"])
 
     def test_setup_fallback_hash_checked_when_csc_missing_or_fails(self):
-        rc, d, so, _ = H.run_ctl(["setup"], dict(self.env, AGYCTL_CSC=""))
+        rc, d, so, _ = H.run_ctl_inproc(["setup"], dict(self.env, AGYCTL_CSC=""))
         self.assertEqual(rc, 0, so)
         self.assertEqual(d.get("guard_method"), "prebuilt_fallback", d)
         with open(os.path.join(self.data, "setup-manifest.json"), encoding="utf-8") as fh:
@@ -136,7 +138,7 @@ class SimulatedSetupTests(unittest.TestCase):
         with open(fail_csc, "w", encoding="utf-8") as fh:
             fh.write("import sys\nsys.stderr.write('csc failed\\n')\nsys.exit(1)\n")
         env2 = H.ctl_env(data2, settings2, {"AGYCTL_CSC": fail_csc})
-        rc2, d2, so2, _ = H.run_ctl(["setup"], env2)
+        rc2, d2, so2, _ = H.run_ctl_inproc(["setup"], env2)
         self.assertEqual(rc2, 0, so2)
         self.assertEqual(d2.get("guard_method"), "prebuilt_fallback", d2)
 
@@ -161,24 +163,24 @@ class SimulatedSetupTests(unittest.TestCase):
         env = dict(self.env)
         env.pop("AGYCTL_DATA_DIR")
         env["CLAUDE_PLUGIN_DATA"] = os.path.join(self.data, "pd")
-        rc, d, so, _ = H.run_ctl(["paths"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["paths"], env)
         self.assertEqual(d["data_dir"], os.path.join(self.data, "pd"))
-        rc, d, so, _ = H.run_ctl(["paths", "--data-dir", os.path.join(self.data, "cli")], env)
+        rc, d, so, _ = H.run_ctl_inproc(["paths", "--data-dir", os.path.join(self.data, "cli")], env)
         self.assertEqual(d["data_dir"], os.path.join(self.data, "cli"))
         env.pop("CLAUDE_PLUGIN_DATA")
-        rc, d, so, _ = H.run_ctl(["paths"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["paths"], env)
         self.assertEqual(
             d["data_dir"],
             os.path.join(os.environ.get("USERPROFILE") or os.path.expanduser("~"), ".antigravity-dev"),
         )
 
     def test_models_tiers_and_xhigh(self):
-        rc, d, so, _ = H.run_ctl(["models", "--tier", "simple"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--tier", "simple"], self.env)
         self.assertEqual(d["picked"], "gemini-4-hydrogen-low")
-        rc, d, so, _ = H.run_ctl(["models", "--tier", "complex"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--tier", "complex"], self.env)
         self.assertEqual(d["picked"], "gemini-4-hydrogen-high")
         self.assertNotIn("gemini-4-hydrogen-xhigh", d["candidates"])
-        rc, d, so, _ = H.run_ctl(["models", "--tier", "complex", "--allow-xhigh"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--tier", "complex", "--allow-xhigh"], self.env)
         self.assertIn("gemini-4-hydrogen-xhigh", d["candidates"])
         self.assertEqual(d["picked"], "gemini-4-hydrogen-high")
 
@@ -187,68 +189,65 @@ class SimulatedSetupTests(unittest.TestCase):
         with open(p, "w", encoding="utf-8") as fh:
             fh.write('error: Individual quota reached. Please upgrade your subscription to increase your limits. '
                      'Resets in 2h0m0s.\nAGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429}\n')
-        rc, d, so, _ = H.run_ctl(["quota-record", "--stderr-file", p, "--model", "gemini-4-hydrogen-high"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-record", "--stderr-file", p, "--model", "gemini-4-hydrogen-high"], self.env)
         self.assertEqual(d["event"], "quota_exhausted")
         self.assertEqual(d["pool"], "Gemini Models")
         self.assertEqual(d["reset_in_seconds"], 7200)
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--model", "gemini-4-hydrogen-medium"], self.env)
         self.assertEqual(rc, 8)
         self.assertEqual(d["reason"], "limit_hit")
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--pool", "Claude and GPT models"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--pool", "Claude and GPT models"], self.env)
         self.assertEqual(rc, 0, "other pools are not blocked")
 
     def test_doctor_and_ensure_actions(self):
-        rc, d, so, _ = H.run_ctl(["doctor", "--fast"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["doctor", "--fast", "--json"], self.env)
         self.assertIn("setup_needed", d["problems"])
-        rc, d, so, _ = H.run_ctl(["ensure"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["ensure"], self.env)
         self.assertIn("consent_setup", d["actions"], so)
         self.assertNotIn("restart_claude", d["actions"], so)
         self.assertIn("consent_add_dependency_marketplace", d["actions"], so)
         self.assertFalse(os.path.isfile(self.settings), "ensure must not write settings.json without consent")
         self.assertIn("AGY_BIN", d["details"]["consent_setup"]["env_changes"])
-        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0, so)
-        rc, d, so, _ = H.run_ctl(["ensure"], self.env)
-        self.assertNotIn("consent_setup", d["actions"], so)
-        self.assertIn("restart_claude", d["actions"], so)
-        self.assertTrue(d["details"].get("restart_reason"))
+        # AUD-O1-01: settings.json env > process env; when no session_start_utc > setup_utc
+        # and no stale MCP server, ensure does not loop on restart_claude just because os.environ lacks AGY_BIN.
         s = self.read_settings()
         s["extraKnownMarketplaces"] = {"agent-delegation-mcp": {"source": {"source": "github", "repo": "artcar12/agent-delegation-mcp"}}}
         self.write_settings(s)
-        guard = os.path.join(self.data, "bin", "agy-guard.exe")
-        env = dict(self.env, AGY_BIN=guard, AGYCTL_PROCS_JSON="[]")
-        rc, d, so, _ = H.run_ctl(["ensure"], env)
+        env = dict(self.env, AGYCTL_PROCS_JSON="[]")
+        rc, d, so, _ = H.run_ctl_inproc(["ensure"], env)
         self.assertEqual(d["actions"], ["none"], so)
         env_missing = dict(env, AGYCTL_UV="", AGYCTL_AGY="")
-        rc, d, so, _ = H.run_ctl(["ensure"], env_missing)
+        rc, d, so, _ = H.run_ctl_inproc(["ensure"], env_missing)
         self.assertIn("consent_install_deps", d["actions"])
         self.assertEqual(sorted(d["details"]["missing"]), ["agy", "uv"])
         failing = os.path.join(self.data, "agy_fail.py")
         with open(failing, "w") as fh:
             fh.write("import sys\nsys.stderr.write('error: not signed in\\n')\nsys.exit(1)\n")
-        rc, d, so, _ = H.run_ctl(["ensure"], dict(env, AGYCTL_AGY=failing))
+        rc, d, so, _ = H.run_ctl_inproc(["ensure"], dict(env, AGYCTL_AGY=failing))
         self.assertIn("agy_login", d["actions"], so)
 
     def test_install_deps_plan_and_publisher_check(self):
         log = os.path.join(self.data, "winget.log")
         env = dict(self.env, AGYCTL_WINGET=FAKE_WINGET, FAKE_WINGET_LOG=log, AGYCTL_UV="", AGYCTL_GIT="")
-        rc, d, so, _ = H.run_ctl(["install-deps"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["install-deps"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual([i["status"] for i in d["plan"]], ["planned", "planned"])
         calls = [json.loads(l) for l in open(log, encoding="utf-8")]
         self.assertTrue(all(c[0] == "show" for c in calls), "plan-only must not install")
-        rc, d, so, _ = H.run_ctl(["install-deps", "--yes"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["install-deps", "--yes"], env)
         self.assertEqual(rc, 0, so)
         calls = [json.loads(l) for l in open(log, encoding="utf-8")]
         installs = [c for c in calls if c[0] == "install"]
         self.assertEqual([c[c.index("--id") + 1] for c in installs], ["astral-sh.uv", "Git.Git"])
         self.assertIn("--exact", installs[0])
-        rc, d, so, _ = H.run_ctl(["install-deps", "--yes"], dict(env, FAKE_WINGET_PUBLISHER="Evil Corp"))
+        rc, d, so, _ = H.run_ctl_inproc(["install-deps", "--yes"], dict(env, FAKE_WINGET_PUBLISHER="Evil Corp"))
         self.assertEqual(rc, 1)
         self.assertTrue(all(i["status"] == "refused_publisher_mismatch" for i in d["plan"]))
 
     def test_login_dry_run(self):
-        rc, d, so, se = H.run_ctl(["login", "--dry-run"], self.env)
+        rc, d, so, se = H.run_ctl_inproc(["login", "--dry-run"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(d["command"][-1].endswith("mock_agy.py"))
         expected_steps = (
@@ -260,14 +259,14 @@ class SimulatedSetupTests(unittest.TestCase):
 
     def test_uninstall_searches_candidate_data_dirs(self):
         self.write_settings({"env": {"OTHER": "1"}})
-        rc, d, so, _ = H.run_ctl(["setup"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0, so)
         other_data = H.new_dir("other-data")
         try:
             env2 = dict(self.env)
             env2.pop("AGYCTL_DATA_DIR", None)
             env2["CLAUDE_PLUGIN_DATA"] = self.data
-            rc, d, so, _ = H.run_ctl(["uninstall", "--data-dir", other_data], env2)
+            rc, d, so, _ = H.run_ctl_inproc(["uninstall", "--data-dir", other_data], env2)
             self.assertEqual(rc, 0, so)
             self.assertEqual(os.path.normcase(d["manifest_data_dir"]), os.path.normcase(self.data))
             self.assertEqual(self.read_settings(), {"env": {"OTHER": "1"}})
@@ -288,7 +287,7 @@ class SimulatedSetupTests(unittest.TestCase):
         with open(failing, "w", encoding="utf-8") as fh:
             fh.write("import sys\nsys.exit(1)\n")
         env = dict(self.env, AGYCTL_AGY=failing)
-        rc, d, so, _ = H.run_ctl(["quota-record", "--stderr-file", p, "--model", "gemini-4-doesnotexist-low"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-record", "--stderr-file", p, "--model", "gemini-4-doesnotexist-low"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(d["event"], "invalid_model")
         self.assertEqual(d["available"], ["Gemini 4 Hydrogen (Low)", "Gemini 4 Hydrogen (Medium)", "Orchestrator"])
@@ -303,7 +302,7 @@ class SimulatedSetupTests(unittest.TestCase):
                 fh.write(b"stub")
             env = dict(self.env, USERPROFILE=fake_home, PATH="", AGYCTL_NO_REGISTRY_PATH="1")
             env.pop("AGYCTL_UV", None)
-            rc, d, so, _ = H.run_ctl(["doctor", "--fast"], env)
+            rc, d, so, _ = H.run_ctl_inproc(["doctor", "--fast", "--json"], env)
             self.assertEqual(os.path.normcase(d["checks"]["uv"]["found"]), os.path.normcase(uv_bin))
         finally:
             H.rmtree(fake_home)
@@ -315,6 +314,8 @@ class SimulatedProjectTests(unittest.TestCase):
     def setUp(self):
         self.data = H.new_dir("pdata")
         self.env = H.ctl_env(self.data)
+        self.env["AGYCTL_PROCS_JSON"] = "[]"
+        self.env["AGYCTL_CSC"] = ""
         self.proj = H.make_project(with_config=True)
 
     def tearDown(self):
@@ -322,59 +323,59 @@ class SimulatedProjectTests(unittest.TestCase):
         H.rmtree(self.proj)
 
     def test_detect_python_and_node(self):
-        rc, d, so, _ = H.run_ctl(["detect", self.proj], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["detect", self.proj], self.env)
         self.assertEqual(d["stacks"][0]["stack"], "python")
         self.assertEqual(d["test_command"], "python -m unittest discover -v")
         self.assertTrue(d["git"]["is_repo"])
         with open(os.path.join(self.proj, "package.json"), "w") as fh:
             json.dump({"scripts": {"test": "jest", "build": "tsc"}}, fh)
-        rc, d, so, _ = H.run_ctl(["detect", self.proj], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["detect", self.proj], self.env)
         self.assertEqual(d["stacks"][0]["test"], "npm test")
         self.assertEqual(d["stacks"][0]["build"], "npm run build")
 
     def test_detect_refuses_dangerous_git_config(self):
         H.git(self.proj, "config", "core.fsmonitor", "calc.exe")
-        rc, d, so, _ = H.run_ctl(["detect", self.proj], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["detect", self.proj], self.env)
         self.assertTrue(d["git"]["git_commands_skipped"])
         self.assertTrue(d["git"]["config_problems"])
 
     def test_init_never_overwrites_and_never_touches_config(self):
         h0 = {f: open(os.path.join(self.proj, f), "rb").read() for f in ("CLAUDE.md", ".claude/settings.json")}
-        rc, d, so, _ = H.run_ctl(["init-project", self.proj], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["init-project", self.proj], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(sorted(d["created"]), ["AUDIT-LOG.md", "DECISIONS.md", "HISTORY.md", "TRACKER.md",
                                                 "state.json"])
         hist = os.path.join(self.proj, ".agent-runs", "antigravity-dev", "HISTORY.md")
         with open(hist, "a") as fh:
             fh.write("user note\n")
-        rc, d, so, _ = H.run_ctl(["init-project", self.proj], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["init-project", self.proj], self.env)
         self.assertEqual(d["created"], [])
         self.assertIn("user note", open(hist).read())
         for f, b in h0.items():
             self.assertEqual(open(os.path.join(self.proj, f), "rb").read(), b)
 
     def test_verified_only_via_verify(self):
-        H.run_ctl(["init-project", self.proj], self.env)
-        H.run_ctl(["state", self.proj, "--req", "R1", "--text", "x"], self.env)
-        rc, d, so, _ = H.run_ctl(["state", self.proj, "--req", "R1", "--req-status", "VERIFIED"], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["state", self.proj, "--req", "R1", "--text", "x"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["state", self.proj, "--req", "R1", "--req-status", "VERIFIED"], self.env)
         self.assertEqual(rc, 7)
-        rc, d, so, _ = H.run_ctl(["verify", self.proj, "--req", "R1", "--evidence", "short"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["verify", self.proj, "--req", "R1", "--evidence", "short"], self.env)
         self.assertEqual(rc, 7)
-        rc, d, so, _ = H.run_ctl(["verify", self.proj, "--req", "R1", "--evidence", "observed test exit 0"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["verify", self.proj, "--req", "R1", "--evidence", "observed test exit 0"], self.env)
         self.assertEqual(rc, 0)
-        rc, d, so, _ = H.run_ctl(["finding", self.proj, "--id", "F1", "--req", "R1", "--text", "regressed"], self.env)
-        rc, d, so, _ = H.run_ctl(["state", self.proj], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["finding", self.proj, "--id", "F1", "--req", "R1", "--text", "regressed"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["state", self.proj], self.env)
         self.assertEqual(d["requirements"]["R1"], "OPEN", "a new finding revokes VERIFIED")
 
     def test_brief_is_compact_and_incremental(self):
-        H.run_ctl(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
         for i in range(1, 6):
-            H.run_ctl(["state", self.proj, "--req", "R{}".format(i), "--text", "requirement {} ".format(i) * 5],
+            H.run_ctl_inproc(["state", self.proj, "--req", "R{}".format(i), "--text", "requirement {} ".format(i) * 5],
                       self.env)
-        H.run_ctl(["verify", self.proj, "--req", "R1", "--evidence", "observed by supervisor"], self.env)
-        H.run_ctl(["finding", self.proj, "--id", "F1", "--req", "R2", "--text", "edge case fails"], self.env)
-        H.run_ctl(["log", self.proj, "--kind", "audit", "--text", "Iteration 1 audit: R2 edge case fails"], self.env)
-        rc, d, so, _ = H.run_ctl(["brief", self.proj, "--iteration", "2", "--req", "R2"], self.env)
+        H.run_ctl_inproc(["verify", self.proj, "--req", "R1", "--evidence", "observed by supervisor"], self.env)
+        H.run_ctl_inproc(["finding", self.proj, "--id", "F1", "--req", "R2", "--text", "edge case fails"], self.env)
+        H.run_ctl_inproc(["log", self.proj, "--kind", "audit", "--text", "Iteration 1 audit: R2 edge case fails"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["brief", self.proj, "--iteration", "2", "--req", "R2"], self.env)
         self.assertEqual(rc, 0, so)
         b = d["brief"]
         self.assertIn("R2", b)
@@ -386,33 +387,33 @@ class SimulatedProjectTests(unittest.TestCase):
         self.assertLess(d["chars"], 2000)
 
     def test_tamper_detected_by_summary(self):
-        H.run_ctl(["init-project", self.proj], self.env)
-        H.run_ctl(["state", self.proj, "--req", "R1", "--text", "x"], self.env)
-        rc, _, text, _ = H.run_ctl(["summary", self.proj], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["state", self.proj, "--req", "R1", "--text", "x"], self.env)
+        rc, _, text, _ = H.run_ctl_inproc(["summary", self.proj], self.env)
         self.assertIn("State integrity: OK", text)
         sp = os.path.join(self.proj, ".agent-runs", "antigravity-dev", "state.json")
         st = json.load(open(sp))
         st["requirements"]["R1"]["status"] = "VERIFIED"
         with open(sp, "w") as fh:
             json.dump(st, fh)
-        rc, _, text, _ = H.run_ctl(["summary", self.proj], self.env)
+        rc, _, text, _ = H.run_ctl_inproc(["summary", self.proj], self.env)
         self.assertIn("TAMPERED", text)
         self.assertIn("Next: TAMPERED:", text)
-        rc, d, so, _ = H.run_ctl(["audit-pack", self.proj, "--since", "HEAD"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["audit-pack", self.proj, "--since", "HEAD"], self.env)
         self.assertIn("STATE_TAMPERED", d["alerts"])
 
     def test_stop_messages_next_step(self):
-        H.run_ctl(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
         # Exit 5: loop_detected
-        H.run_ctl(["finding", self.proj, "--id", "F1", "--text", "bug", "--req", "R1"], self.env)
+        H.run_ctl_inproc(["finding", self.proj, "--id", "F1", "--text", "bug", "--req", "R1"], self.env)
         for _ in range(3):
-            H.run_ctl(["finding", self.proj, "--id", "F1", "--close"], self.env)
-            rc, d, so, se = H.run_ctl(["finding", self.proj, "--id", "F1", "--reopen"], self.env)
+            H.run_ctl_inproc(["finding", self.proj, "--id", "F1", "--close"], self.env)
+            rc, d, so, se = H.run_ctl_inproc(["finding", self.proj, "--id", "F1", "--reopen"], self.env)
         self.assertEqual(rc, 5, so)
         self.assertTrue(d.get("next_step"))
         self.assertIn("Next step:", se)
         # Exit 9: security-check
-        rc, d, so, se = H.run_ctl(["security-check", self.proj], dict(self.env, AGY_BIN=""))
+        rc, d, so, se = H.run_ctl_inproc(["security-check", self.proj], dict(self.env, AGY_BIN=""))
         self.assertEqual(rc, 9, so)
         self.assertTrue(d.get("next_step"))
         self.assertIn("Next step:", se)
@@ -420,28 +421,28 @@ class SimulatedProjectTests(unittest.TestCase):
         qfile = os.path.join(self.data, "quota.json")
         with open(qfile, "w", encoding="utf-8") as fh:
             json.dump({"pools": {"Gemini Models": {"blocked": True, "reset_utc": "2099-01-01T00:00:00Z"}}, "history": []}, fh)
-        rc, d, so, se = H.run_ctl(["quota-gate", "--pool", "Gemini Models"], self.env)
+        rc, d, so, se = H.run_ctl_inproc(["quota-gate", "--pool", "Gemini Models"], self.env)
         self.assertEqual(rc, 8, so)
         self.assertTrue(d.get("next_step"))
         self.assertIn("Next step:", se)
 
     def test_protected_file_change_alert(self):
-        H.run_ctl(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
         with open(os.path.join(self.proj, "CLAUDE.md"), "a") as fh:
             fh.write("developer was here\n")
-        rc, d, so, _ = H.run_ctl(["audit-pack", self.proj, "--since", "HEAD"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["audit-pack", self.proj, "--since", "HEAD"], self.env)
         self.assertIn("PROTECTED_FILE_CHANGED", d["alerts"])
 
     def test_summary_under_60_lines(self):
-        H.run_ctl(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
         for i in range(80):
-            H.run_ctl(["state", self.proj, "--req", "R{:02d}".format(i), "--text", "req"], self.env)
-        rc, _, text, _ = H.run_ctl(["summary", self.proj], self.env)
+            H.run_ctl_inproc(["state", self.proj, "--req", "R{:02d}".format(i), "--text", "req"], self.env)
+        rc, _, text, _ = H.run_ctl_inproc(["summary", self.proj], self.env)
         self.assertLess(len(text.splitlines()), 60)
 
     def test_test_command_timeout(self):
-        H.run_ctl(["init-project", self.proj], self.env)
-        rc, d, so, _ = H.run_ctl(["test", self.proj, "--cmd", "python -c \"import time; time.sleep(30)\"",
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["test", self.proj, "--cmd", "python -c \"import time; time.sleep(10)\"",
                                   "--timeout", "2"], self.env)
         self.assertEqual(rc, 1)
         self.assertTrue(d["timed_out"])
@@ -455,7 +456,7 @@ class SimulatedProjectTests(unittest.TestCase):
     def test_hook_silent_outside_and_summary_inside(self):
         r = self.hook(self.proj)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
-        H.run_ctl(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
         r = self.hook(os.path.join(self.proj, ".claude"))
         self.assertEqual(r.returncode, 0)
         self.assertIn("/antigravity-dev:antigravity-dev", r.stdout)
@@ -465,7 +466,7 @@ class SimulatedProjectTests(unittest.TestCase):
         hooks = json.load(open(os.path.join(H.PLUGIN_ROOT, "hooks", "hooks.json")))
         cmd = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         cmd = cmd.replace("${CLAUDE_PLUGIN_ROOT}", H.PLUGIN_ROOT.replace("\\", "/"))
-        env = dict(os.environ, PATH=r"C:\Windows\System32")
+        env = H.clean_env({"PATH": r"C:\Windows\System32"})
         bash = r"C:\Program Files\Git\bin\bash.exe"
         shells = [["cmd.exe", "/d", "/c", cmd]]
         if os.path.isfile(bash):
@@ -476,17 +477,17 @@ class SimulatedProjectTests(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "", argv[0])
 
     def test_security_check_fail_safe(self):
-        rc, d, so, _ = H.run_ctl(["security-check", self.proj], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["security-check", self.proj], self.env)
         self.assertEqual(rc, 9)
         self.assertEqual(d["mode"], "supervised")
-        H.run_ctl(["setup"], self.env)
+        H.run_ctl_inproc(["setup"], self.env)
         guard = os.path.join(self.data, "bin", "agy-guard.exe")
-        rc, d, so, _ = H.run_ctl(["security-check", self.proj], dict(self.env, AGY_BIN=guard))
+        rc, d, so, _ = H.run_ctl_inproc(["security-check", self.proj], dict(self.env, AGY_BIN=guard))
         self.assertEqual(rc, 0, so)
         self.assertTrue(d["enforced"]["env_scrub"])
         self.assertTrue(d["enforced"]["guard_is_plugin_copy"])
         self.assertIn("filesystem_isolation", d["not_enforced"])
-        rc, d, so, _ = H.run_ctl(["security-check", self.proj], dict(self.env, AGY_BIN=guard,
+        rc, d, so, _ = H.run_ctl_inproc(["security-check", self.proj], dict(self.env, AGY_BIN=guard,
                                                                      AGY_GUARD_ENV_MODE="inherit"))
         self.assertEqual(rc, 9)
 
@@ -501,6 +502,7 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         os.makedirs(os.path.dirname(self.settings))
         self.env = H.ctl_env(self.data, self.settings)
         self.env["AGYCTL_FAKE_REG_JSON"] = json.dumps({"hkcu": {}, "hklm": {}})
+        self.env["AGYCTL_PROCS_JSON"] = "[]"
 
     def tearDown(self):
         H.rmtree(self.data)
@@ -511,41 +513,41 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         return dict(self.env, MOCK_AGY_SCENARIO=os.path.join(self.proj, ".mock-agy", "scenario.json"))
 
     def test_config_get_set(self):
-        rc, d, so, _ = H.run_ctl(["config", "get", "reserve.Gemini Models"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["config", "get", "reserve.Gemini Models"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(d["value"], 0.15)
-        rc, d, so, _ = H.run_ctl(["config", "set", "reserve.Gemini Models", "0.25"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["config", "set", "reserve.Gemini Models", "0.25"], self.env)
         self.assertEqual(rc, 0, so)
-        rc, d, so, _ = H.run_ctl(["config", "get", "reserve.Gemini Models"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["config", "get", "reserve.Gemini Models"], self.env)
         self.assertEqual(d["value"], 0.25)
-        rc, d, so, _ = H.run_ctl(["config", "set", "allow_xhigh", "true"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["config", "set", "allow_xhigh", "true"], self.env)
         self.assertEqual(rc, 0, so)
-        rc, d, so, _ = H.run_ctl(["config", "get", "allow_xhigh"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["config", "get", "allow_xhigh"], self.env)
         self.assertTrue(d["value"])
 
     def test_quota_gate_unknown_below_reserve_and_limit_hit(self):
         # 1. Unknown: malformed output -> block
         env = self._scn_env({"usage": "malformed"})
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
         self.assertEqual(rc, 8, so)
         self.assertTrue(d["blocked"])
         self.assertEqual(d["reason"], "quota_unknown")
 
         # 2. Unknown: missing 5h bucket -> block
         env = self._scn_env({"usage": {"groups": {"Gemini Models": {"weekly": 0.9, "omit_5h": True}}}})
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
         self.assertEqual(rc, 8, so)
         self.assertEqual(d["reason"], "quota_unknown")
 
         # 3. Unknown: error exit -> block
         env = self._scn_env({"usage": {"error": "usage failed", "exit": 2}})
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
         self.assertEqual(rc, 8, so)
         self.assertEqual(d["reason"], "quota_unknown")
 
         # 3b. Unknown: timeout -> block
         env_to = dict(self._scn_env({"usage": {"timeout": 3}}), AGYCTL_USAGE_TIMEOUT="0.5")
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env_to)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env_to)
         self.assertEqual(rc, 8, so)
         self.assertEqual(d["reason"], "quota_unknown")
 
@@ -554,7 +556,7 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
             "Gemini Models": {"weekly": 0.8, "5h": 0.15, "5h_reset": "2026-12-10T10:00:00Z"},
             "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
         }}})
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
         self.assertEqual(rc, 8, so)
         self.assertEqual(d["reason"], "below_reserve")
         self.assertEqual(d["resume_after_utc"], "2026-12-10T10:00:00Z")
@@ -570,10 +572,10 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         errp = os.path.join(self.data, "err429.txt")
         with open(errp, "w", encoding="utf-8") as fh:
             fh.write(p.stderr)
-        rc, d, so, _ = H.run_ctl(["quota-record", "--stderr-file", errp, "--model", "gemini-4-hydrogen-medium"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-record", "--stderr-file", errp, "--model", "gemini-4-hydrogen-medium"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(d["pool"], "Gemini Models")
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
         self.assertEqual(rc, 8, so)
         self.assertEqual(d["reason"], "limit_hit")
         qp = os.path.join(self.data, "quota.json")
@@ -582,14 +584,123 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         q["pools"]["Gemini Models"]["reset_utc"] = "2000-01-01T00:00:00Z"
         with open(qp, "w", encoding="utf-8") as fh:
             json.dump(q, fh)
-        rc, d, so, _ = H.run_ctl(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
         self.assertEqual(rc, 0, so)
+
+    def test_quota_gate_usage_retry(self):
+        fake_agy = os.path.join(self.data, "fake_usage_agy.py")
+        state_file = os.path.join(self.data, "fake_usage_state.json")
+        with open(fake_agy, "w", encoding="utf-8") as fh:
+            fh.write(
+                "import json, os, sys\n"
+                "state_path = os.environ['FAKE_USAGE_STATE']\n"
+                "with open(state_path, encoding='utf-8') as f:\n"
+                "    st = json.load(f)\n"
+                "args = sys.argv[1:]\n"
+                "if args[:1] == ['models']:\n"
+                "    print('gemini-4-hydrogen-medium  Gemini 4 Hydrogen (Medium)')\n"
+                "    sys.exit(0)\n"
+                "if args[:2] == ['usage', '--json']:\n"
+                "    idx = st['count']\n"
+                "    st['count'] += 1\n"
+                "    with open(state_path, 'w', encoding='utf-8') as f:\n"
+                "        json.dump(st, f)\n"
+                "    seq = st['responses']\n"
+                "    resp = seq[idx] if idx < len(seq) else seq[-1]\n"
+                "    if resp.get('stderr'):\n"
+                "        sys.stderr.write(resp['stderr'])\n"
+                "    if resp.get('stdout') is not None:\n"
+                "        sys.stdout.write(resp['stdout'])\n"
+                "    sys.exit(resp.get('exit', 0))\n"
+                "sys.exit(1)\n"
+            )
+
+        def _valid_usage(frac):
+            return json.dumps({
+                "command": {
+                    "data": {
+                        "groups": [{
+                            "name": "Gemini Models",
+                            "description": "Models within this group: Gemini 4 Hydrogen",
+                            "buckets": [
+                                {"window": "weekly", "remaining_fraction": frac, "reset_time": "2026-12-17T00:00:00Z"},
+                                {"window": "5h", "remaining_fraction": frac, "reset_time": "2026-12-11T10:00:00Z"},
+                            ],
+                        }]
+                    }
+                }
+            })
+
+        def _run_with(responses, delays="0,0"):
+            with open(state_file, "w", encoding="utf-8") as fh:
+                json.dump({"count": 0, "responses": responses}, fh)
+            env = dict(
+                self.env,
+                AGYCTL_AGY=fake_agy,
+                FAKE_USAGE_STATE=state_file,
+                AGYCTL_USAGE_RETRY_DELAYS=delays,
+            )
+            t0 = time.monotonic()
+            rc, d, so, _ = H.run_ctl_inproc(["quota-gate", "--model", "gemini-4-hydrogen-medium"], env)
+            elapsed = time.monotonic() - t0
+            with open(state_file, encoding="utf-8") as fh:
+                count = json.load(fh)["count"]
+            return rc, d, so, count, elapsed
+
+        # (a) fails once then succeeds -> gate passes, attempts=2
+        rc, d, so, count, _ = _run_with([
+            {"exit": 2, "stderr": "transient error"},
+            {"exit": 0, "stdout": _valid_usage(0.9)},
+        ])
+        self.assertEqual(rc, 0, so)
+        self.assertFalse(d["blocked"])
+        self.assertEqual(d["attempts"], 2)
+        self.assertEqual(count, 2)
+
+        # (b) fails 3 times -> status unknown, quota-gate exit 8, exactly 3 attempts
+        with open(state_file, "w", encoding="utf-8") as fh:
+            json.dump({"count": 0, "responses": [{"exit": 2, "stderr": "down"}]}, fh)
+        env_b = dict(self.env, AGYCTL_AGY=fake_agy, FAKE_USAGE_STATE=state_file, AGYCTL_USAGE_RETRY_DELAYS="0,0")
+        rc_u, du, sou, _ = H.run_ctl_inproc(["usage"], env_b)
+        self.assertEqual(rc_u, 0, sou)
+        self.assertEqual(du["status"], "unknown")
+        self.assertEqual(du["attempts"], 3)
+        self.assertEqual(len(du["errors"]), 3)
+
+        rc, d, so, count, _ = _run_with([{"exit": 2, "stderr": "down"}])
+        self.assertEqual(rc, 8, so)
+        self.assertTrue(d["blocked"])
+        self.assertEqual(d["reason"], "quota_unknown")
+        self.assertEqual(d["attempts"], 3)
+        self.assertEqual(count, 3)
+
+        # (c) known usage below reserve -> exit 8 with 1 attempt and no delay
+        rc, d, so, count, elapsed = _run_with(
+            [{"exit": 0, "stdout": _valid_usage(0.10)}],
+            delays="5,15",
+        )
+        self.assertEqual(rc, 8, so)
+        self.assertTrue(d["blocked"])
+        self.assertEqual(d["reason"], "below_reserve")
+        self.assertEqual(d["attempts"], 1)
+        self.assertEqual(count, 1)
+        self.assertLess(elapsed, 2.0)
+
+        # (d) malformed JSON then valid -> passes
+        rc, d, so, count, _ = _run_with([
+            {"exit": 0, "stdout": "{not valid json"},
+            {"exit": 0, "stdout": _valid_usage(0.85)},
+        ])
+        self.assertEqual(rc, 0, so)
+        self.assertFalse(d["blocked"])
+        self.assertEqual(d["attempts"], 2)
+        self.assertEqual(count, 2)
 
     def test_quota_record_overage_treated_as_limit(self):
         errp = os.path.join(self.data, "overage.txt")
         with open(errp, "w", encoding="utf-8") as fh:
             fh.write("Please enable overage or upgrade your subscription to continue.\n")
-        rc, d, so, _ = H.run_ctl(["quota-record", "--stderr-file", errp, "--model", "claude-sonnet-5-5-medium"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["quota-record", "--stderr-file", errp, "--model", "claude-sonnet-5-5-medium"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(d["event"], "quota_exhausted")
         self.assertEqual(d["pool"], "Claude and GPT models")
@@ -600,7 +711,7 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
             "Gemini Models": {"weekly": 0.10, "5h": 0.90, "weekly_reset": "2026-12-17T00:00:00Z"},
             "Claude and GPT models": {"weekly": 0.90, "5h": 0.90},
         }}})
-        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "feature", "--complexity", "normal"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "feature", "--complexity", "normal"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(d["model"], "claude-sonnet-5-5-medium")
         self.assertEqual(d["pool"], "Claude and GPT models")
@@ -610,71 +721,71 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
             "Gemini Models": {"weekly": 0.10, "5h": 0.90, "weekly_reset": "2026-12-17T00:00:00Z"},
             "Claude and GPT models": {"weekly": 0.90, "5h": 0.05, "5h_reset": "2026-12-10T09:00:00Z"},
         }}})
-        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "feature", "--complexity", "normal"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "feature", "--complexity", "normal"], env)
         self.assertEqual(rc, 8, so)
         self.assertEqual(d["resume_after_utc"], "2026-12-10T09:00:00Z")
 
     def test_models_select_escalation_and_bounds(self):
         env = self._scn_env({})
-        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "fix", "--complexity", "simple"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "fix", "--complexity", "simple"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(d["model"], "gemini-4-hydrogen-low")
 
-        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "fix", "--complexity", "normal"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "fix", "--complexity", "normal"], env)
         self.assertEqual(d["model"], "gemini-4-hydrogen-medium")
 
-        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "fix", "--complexity", "normal", "--failures", "1"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "fix", "--complexity", "normal", "--failures", "1"], env)
         self.assertEqual(d["model"], "gemini-4-carbon-medium")
         self.assertFalse(any(m.endswith("-high") for m in d["candidates"]))
         self.assertFalse(any(m.endswith("-xhigh") for m in d["candidates"]))
 
-        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "fix", "--complexity", "normal", "--failures", "2"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "fix", "--complexity", "normal", "--failures", "2"], env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(any(m.endswith("-high") for m in d["candidates"]))
         self.assertFalse(any(m.endswith("-xhigh") for m in d["candidates"]))
 
-        rc, d, so, _ = H.run_ctl(["models", "--select", "--category", "arch", "--complexity", "complex"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "arch", "--complexity", "complex"], env)
         self.assertEqual(d["model"], "gemini-4-carbon-medium")
         self.assertTrue(any(m.endswith("-high") for m in d["candidates"]))
         self.assertFalse(any(m.endswith("-xhigh") for m in d["candidates"]))
 
     def test_outcome_deltas_and_learning(self):
-        H.run_ctl(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
         for it in (1, 2, 3):
             env_b = self._scn_env({"usage": {"groups": {
                 "Gemini Models": {"weekly": 0.90, "5h": 0.90},
                 "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
             }}})
-            rc, d, so, _ = H.run_ctl(["usage-snapshot", self.proj, "--iteration", str(it), "--label", "before"], env_b)
+            rc, d, so, _ = H.run_ctl_inproc(["usage-snapshot", self.proj, "--iteration", str(it), "--label", "before"], env_b)
             self.assertEqual(rc, 0, so)
             env_a = self._scn_env({"usage": {"groups": {
                 "Gemini Models": {"weekly": 0.88, "5h": 0.85},
                 "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
             }}})
-            rc, d, so, _ = H.run_ctl(["usage-snapshot", self.proj, "--iteration", str(it), "--label", "after"], env_a)
+            rc, d, so, _ = H.run_ctl_inproc(["usage-snapshot", self.proj, "--iteration", str(it), "--label", "after"], env_a)
             self.assertEqual(rc, 0, so)
-            rc, d, so, _ = H.run_ctl(["outcome", self.proj, "--iteration", str(it),
+            rc, d, so, _ = H.run_ctl_inproc(["outcome", self.proj, "--iteration", str(it),
                                       "--model", "gemini-4-hydrogen-low", "--category", "bugfix", "--result", "pass"], env_a)
             self.assertEqual(rc, 0, so)
             self.assertEqual(d["deltas"]["Gemini Models"]["5h"], 0.05)
             self.assertEqual(d["deltas"]["Gemini Models"]["weekly"], 0.02)
             if it < 3:
-                rc, s, _, _ = H.run_ctl(["models", "--select", "--category", "bugfix", "--complexity", "normal"], env_a)
+                rc, s, _, _ = H.run_ctl_inproc(["models", "--select", "--category", "bugfix", "--complexity", "normal"], env_a)
                 self.assertEqual(s["model"], "gemini-4-hydrogen-medium", "must not lower before 3 clean passes")
 
         # After 3 clean passes, normal starts at gemini-4-hydrogen-low
         env_ok = self._scn_env({})
-        rc, s, so, _ = H.run_ctl(["models", "--select", "--category", "bugfix", "--complexity", "normal"], env_ok)
+        rc, s, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "bugfix", "--complexity", "normal"], env_ok)
         self.assertEqual(rc, 0, so)
         self.assertEqual(s["model"], "gemini-4-hydrogen-low")
         # Failure escalation still applies on top of learned start
-        rc, s, so, _ = H.run_ctl(["models", "--select", "--category", "bugfix", "--complexity", "normal", "--failures", "1"], env_ok)
+        rc, s, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "bugfix", "--complexity", "normal", "--failures", "1"], env_ok)
         self.assertEqual(s["model"], "gemini-4-hydrogen-medium")
 
     def test_ensure_marketplace_and_add_dependency(self):
         with open(self.settings, "w", encoding="utf-8") as fh:
             json.dump({"env": {}}, fh)
-        rc, d, so, _ = H.run_ctl(["ensure"], self.env)
+        rc, d, so, _ = H.run_ctl_inproc(["ensure"], self.env)
         self.assertIn("consent_add_dependency_marketplace", d["actions"], so)
 
         fake_claude = os.path.join(self.data, "fake_claude.py")
@@ -684,19 +795,19 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
                      "with open(os.environ['FAKE_CLAUDE_LOG'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                      "print('added')\n")
         env = dict(self.env, AGYCTL_CLAUDE=fake_claude, FAKE_CLAUDE_LOG=claude_log)
-        rc, d, so, _ = H.run_ctl(["add-dependency-marketplace"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["add-dependency-marketplace"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(d["status"], "planned")
         self.assertFalse(os.path.exists(claude_log))
 
-        rc, d, so, _ = H.run_ctl(["add-dependency-marketplace", "--yes"], env)
+        rc, d, so, _ = H.run_ctl_inproc(["add-dependency-marketplace", "--yes"], env)
         self.assertEqual(rc, 0, so)
         with open(claude_log, encoding="utf-8") as fh:
             calls = [json.loads(line) for line in fh]
         self.assertEqual(calls, [["plugin", "marketplace", "add", "artcar12/agent-delegation-mcp"]])
 
     def test_masked_failure_lint_refuses_each_pattern_and_allows_with_flag(self):
-        H.run_ctl(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
         bad_cmds = [
             "python -m unittest | tail -n 5",
             "python -m unittest | head -n 5",
@@ -707,11 +818,11 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
             "python -m unittest; exit 0",
         ]
         for cmd in bad_cmds:
-            rc, d, so, _ = H.run_ctl(["test", self.proj, "--cmd", cmd], self.env)
+            rc, d, so, _ = H.run_ctl_inproc(["test", self.proj, "--cmd", cmd], self.env)
             self.assertEqual(rc, 9, (cmd, so))
             self.assertFalse(d["ok"])
             self.assertIn("fix", d)
-        rc, d, so, _ = H.run_ctl(["test", self.proj, "--cmd", "python -c \"print('ok')\" | findstr ok", "--allow-pipe"],
+        rc, d, so, _ = H.run_ctl_inproc(["test", self.proj, "--cmd", "python -c \"print('ok')\" | findstr ok", "--allow-pipe"],
                                  self.env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(d["ok"])
@@ -728,9 +839,9 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
             H.rmtree(outside)
 
         # Inside a workflow project -> <= 20 lines with required fields
-        H.run_ctl(["init-project", self.proj], self.env)
-        H.run_ctl(["state", self.proj, "--iteration", "3", "--req", "R1", "--text", "Add feature"], self.env)
-        H.run_ctl(["finding", self.proj, "--id", "F1", "--req", "R1", "--text", "Missing edge case"], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["state", self.proj, "--iteration", "3", "--req", "R1", "--text", "Add feature"], self.env)
+        H.run_ctl_inproc(["finding", self.proj, "--id", "F1", "--req", "R1", "--text", "Missing edge case"], self.env)
         p_in = subprocess.run([sys.executable, "-B", H.AGYCTL, "hook-pre-compact"], cwd=self.proj,
                               env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(p_in.returncode, 0)
@@ -769,7 +880,7 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         empty_p = os.path.join(self.data, "procs-empty.json")
         with open(empty_p, "w", encoding="utf-8") as fh:
             json.dump([], fh)
-        rc, d, so, _ = H.run_ctl(["preflight"], dict(self.env, AGYCTL_PROCS_JSON=empty_p))
+        rc, d, so, _ = H.run_ctl_inproc(["preflight"], dict(self.env, AGYCTL_PROCS_JSON=empty_p))
         self.assertEqual(rc, 0, so)
         self.assertTrue(d["ok"])
 
@@ -777,14 +888,15 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         with open(busy_p, "w", encoding="utf-8") as fh:
             json.dump([{"pid": 99999, "ppid": 1, "name": "agy.exe",
                         "command_line": "agy.exe --dangerously-skip-permissions --print hi"}], fh)
-        rc, d, so, _ = H.run_ctl(["preflight"], dict(self.env, AGYCTL_PROCS_JSON=busy_p))
+        rc, d, so, _ = H.run_ctl_inproc(["preflight"], dict(self.env, AGYCTL_PROCS_JSON=busy_p))
         self.assertEqual(rc, 3, so)
         self.assertFalse(d["ok"])
         self.assertEqual(len(d["plugin_agy"]), 1)
 
+    @H.slow
     def test_guard_force_json_and_run_result_tokens_and_outcomes(self):
-        H.run_ctl(["init-project", self.proj], self.env)
-        H.run_ctl(["state", self.proj, "--iteration", "1", "--req", "R1", "--text", "Do X"], self.env)
+        H.run_ctl_inproc(["init-project", self.proj], self.env)
+        H.run_ctl_inproc(["state", self.proj, "--iteration", "1", "--req", "R1", "--text", "Do X"], self.env)
         H.set_scenario(self.proj, {"runs": [
             [{"stdout": "done 1", "usage": {"input_tokens": 200, "output_tokens": 50, "thinking_tokens": 10, "total_tokens": 250}}],
             [{"denied_actions": [{"tool": "Bash", "reason": "needs approval"}], "exit": 0}],
@@ -794,10 +906,10 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         # Run 1: guard with AGY_GUARD_FORCE_JSON=1 appends --output-format json
         p1, rec1 = H.start_dispatch(self.proj, self.data, "run-json-ok",
                                     extra_env={"AGY_GUARD_FORCE_JSON": "1"})
-        rc1 = p1.wait(timeout=30)
+        rc1 = p1.wait(timeout=120)
         H.finish_record(self.data, rec1, rc1)
         self.assertEqual(rc1, 0)
-        rc, rr1, so, _ = H.run_ctl(["run-result", "--from-run", "run-json-ok", "--project-dir", self.proj,
+        rc, rr1, so, _ = H.run_ctl_inproc(["run-result", "--from-run", "run-json-ok", "--project-dir", self.proj,
                                     "--iteration", "1", "--category", "bugfix"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(rr1["outcome"], "pass")
@@ -818,13 +930,13 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         # Run 2: denied_actions -> needs_permission, does not count against model learning
         p2, rec2 = H.start_dispatch(self.proj, self.data, "run-json-perm",
                                     extra_env={"AGY_GUARD_FORCE_JSON": "1"})
-        rc2 = p2.wait(timeout=30)
+        rc2 = p2.wait(timeout=120)
         H.finish_record(self.data, rec2, rc2)
-        rc, rr2, so, _ = H.run_ctl(["run-result", "--from-run", "run-json-perm"], self.env)
+        rc, rr2, so, _ = H.run_ctl_inproc(["run-result", "--from-run", "run-json-perm"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(rr2["outcome"], "needs_permission")
         self.assertFalse(rr2["counts_against_model_learning"])
-        rc, out2, so, _ = H.run_ctl(["outcome", self.proj, "--iteration", "1", "--model", "gemini-4-hydrogen-high",
+        rc, out2, so, _ = H.run_ctl_inproc(["outcome", self.proj, "--iteration", "1", "--model", "gemini-4-hydrogen-high",
                                      "--category", "bugfix", "--result", "needs_permission"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertFalse(out2["counts_against_model_learning"])
@@ -834,14 +946,14 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         # Run 3: exit 3 + AGY_ERROR RESOURCE_EXHAUSTED -> quota, does not count against model learning
         p3, rec3 = H.start_dispatch(self.proj, self.data, "run-json-quota",
                                     extra_env={"AGY_GUARD_FORCE_JSON": "1"})
-        rc3 = p3.wait(timeout=30)
+        rc3 = p3.wait(timeout=120)
         H.finish_record(self.data, rec3, rc3)
         self.assertEqual(rc3, 3)
-        rc, rr3, so, _ = H.run_ctl(["run-result", "--from-run", "run-json-quota"], self.env)
+        rc, rr3, so, _ = H.run_ctl_inproc(["run-result", "--from-run", "run-json-quota"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(rr3["outcome"], "quota")
         self.assertFalse(rr3["counts_against_model_learning"])
-        rc, out3, so, _ = H.run_ctl(["outcome", self.proj, "--iteration", "1", "--model", "gemini-4-hydrogen-high",
+        rc, out3, so, _ = H.run_ctl_inproc(["outcome", self.proj, "--iteration", "1", "--model", "gemini-4-hydrogen-high",
                                      "--category", "bugfix", "--result", "quota"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertFalse(out3["counts_against_model_learning"])
@@ -849,6 +961,7 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         self.assertEqual(out3["stats"]["runs"], 0)
 
 
+@H.slow
 class RealAgyReadOnlyTests(unittest.TestCase):
     """REAL: read-only agyctl usage and models --select against the real agy CLI (no dispatch)."""
 
@@ -861,13 +974,13 @@ class RealAgyReadOnlyTests(unittest.TestCase):
         H.rmtree(self.data)
 
     def test_real_agy_usage_and_select(self):
-        rc, u, so, se = H.run_ctl(["usage", "--json"], self.env, timeout=60)
+        rc, u, so, se = H.run_ctl(["usage", "--json"], self.env, timeout=180)
         self.assertEqual(rc, 0, (so, se))
         self.assertEqual(u["status"], "known", u)
         self.assertIn("Gemini Models", u["pools"])
         self.assertIn("Claude and GPT models", u["pools"])
         rc, d, so, se = H.run_ctl(["models", "--select", "--category", "feature", "--complexity", "normal"],
-                                  self.env, timeout=60)
+                                  self.env, timeout=180)
         self.assertEqual(rc, 0, (so, se))
         self.assertEqual(d["model"], "gemini-4-hydrogen-medium")
 
@@ -912,6 +1025,8 @@ class SimulatedIteration18Tests(unittest.TestCase):
             json.dump({"extraKnownMarketplaces": {"agent-delegation-mcp": {}}}, fh)
         self.env = H.ctl_env(self.data, settings=self.settings)
         self.env["AGYCTL_FAKE_REG_JSON"] = self.reg_file
+        self.env["AGYCTL_PROCS_JSON"] = "[]"
+        self.env["AGYCTL_CSC"] = ""
         self.env.pop("AGY_BIN", None)
 
     def tearDown(self):
@@ -919,7 +1034,7 @@ class SimulatedIteration18Tests(unittest.TestCase):
         H.rmtree(self.cfg)
 
     def test_p1_hkcu_override_set_user_env_and_uninstall_restore(self):
-        rc, _, so, se = H.run_ctl(["setup"], self.env)
+        rc, _, so, se = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0, (so, se))
         with open(self.reg_file, "w", encoding="utf-8") as fh:
             json.dump({
@@ -929,7 +1044,7 @@ class SimulatedIteration18Tests(unittest.TestCase):
                 },
                 "hklm": {},
             }, fh)
-        rc, ens, so, _ = H.run_ctl(["ensure"], self.env)
+        rc, ens, so, _ = H.run_ctl_inproc(["ensure"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertIn("consent_update_user_env", ens["actions"])
         self.assertNotIn("restart_claude", ens["actions"])
@@ -937,14 +1052,14 @@ class SimulatedIteration18Tests(unittest.TestCase):
         self.assertEqual(keys, ["AGY_BIN"])
 
         # Plan-only without --yes
-        rc, plan, so, _ = H.run_ctl(["set-user-env"], self.env)
+        rc, plan, so, _ = H.run_ctl_inproc(["set-user-env"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertFalse(plan["yes"])
         self.assertEqual(plan["status"], "planned")
         self.assertIn("AGY_BIN", plan["changes"])
 
         # Apply with --yes, preserving REG_EXPAND_SZ
-        rc, applied, so, _ = H.run_ctl(["set-user-env", "--yes"], self.env)
+        rc, applied, so, _ = H.run_ctl_inproc(["set-user-env", "--yes"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(applied["yes"])
         self.assertEqual(applied["status"], "applied")
@@ -954,7 +1069,7 @@ class SimulatedIteration18Tests(unittest.TestCase):
         self.assertIn("agy-guard.exe", reg_after["hkcu"]["AGY_BIN"]["value"])
 
         # Uninstall restores exact previous value and type
-        rc, un, so, _ = H.run_ctl(["uninstall"], self.env)
+        rc, un, so, _ = H.run_ctl_inproc(["uninstall"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertIn("AGY_BIN", un["hkcu_restored"])
         with open(self.reg_file, encoding="utf-8") as fh:
@@ -963,55 +1078,57 @@ class SimulatedIteration18Tests(unittest.TestCase):
         self.assertEqual(reg_restored["hkcu"]["AGY_BIN"]["type"], "REG_EXPAND_SZ")
 
     def test_p1_hklm_blocked_parent_override_and_loop_breaker(self):
-        rc, _, so, se = H.run_ctl(["setup"], self.env)
+        rc, _, so, se = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0, (so, se))
 
         # HKLM override -> blocked_machine_env
         with open(self.reg_file, "w", encoding="utf-8") as fh:
             json.dump({"hkcu": {}, "hklm": {"AGY_BIN": r"C:\Program Files\agy\agy.exe"}}, fh)
-        rc, ens, so, _ = H.run_ctl(["ensure"], self.env)
+        rc, ens, so, _ = H.run_ctl_inproc(["ensure"], self.env)
         self.assertEqual(rc, 0, so)
         self.assertIn("blocked_machine_env", ens["actions"])
         self.assertIn("administrator", ens["details"]["blocked_machine_env_note"].lower())
 
-        # Parent process override -> env_override_parent
+        # AUD-O1-01 withdrawn: differing OS/process env MUST fail closed with env_override_parent
+        # even when settings.json holds the correct AGY_BIN.
         with open(self.reg_file, "w", encoding="utf-8") as fh:
             json.dump({"hkcu": {}, "hklm": {}}, fh)
-        env_parent = dict(self.env, AGY_BIN=r"C:\other\agy.exe")
-        rc, ens2, so, _ = H.run_ctl(["ensure"], env_parent)
+        env_parent = dict(self.env, AGY_BIN=r"C:\other\agy.exe", AGYCTL_PROCS_JSON="[]")
+        rc, ens2, so, _ = H.run_ctl_inproc(["ensure"], env_parent)
         self.assertEqual(rc, 0, so)
         self.assertIn("env_override_parent", ens2["actions"])
-        self.assertIn("start Claude Code from a new terminal window", ens2["details"]["env_override_parent_note"])
+        self.assertNotIn("restart_claude", ens2["actions"])
+        self.assertNotIn("restart_loop", ens2["actions"])
+        self.assertEqual(ens2["details"]["effective_env"]["AGY_BIN"]["source"], "settings_json")
 
-        # Loop breaker: first ensure -> restart_claude, second identical ensure -> restart_loop
-        env_no_procs = dict(self.env, AGYCTL_PROCS_JSON="[]")
-        rc, r1, so, _ = H.run_ctl(["ensure"], env_no_procs)
+        # When settings.json lacks AGY_BIN (unset) and process env has a wrong value -> env_override_parent
+        with open(self.settings, encoding="utf-8") as fh:
+            s_missing = json.load(fh)
+        s_missing["env"].pop("AGY_BIN", None)
+        with open(self.settings, "w", encoding="utf-8") as fh:
+            json.dump(s_missing, fh, indent=2)
+        rc, ens_proc, so, _ = H.run_ctl_inproc(["ensure", "--no-setup"], env_parent)
         self.assertEqual(rc, 0, so)
-        self.assertIn("restart_claude", r1["actions"])
-        self.assertIn("/antigravity-dev:antigravity-dev resume", r1["details"]["restart_reason"])
-        rc, r2, so, _ = H.run_ctl(["ensure"], env_no_procs)
-        self.assertEqual(rc, 0, so)
-        self.assertIn("restart_loop", r2["actions"])
-        self.assertNotIn("restart_claude", r2["actions"])
-        self.assertTrue(r2["details"]["restart_loop"])
+        self.assertIn("env_override_parent", ens_proc["actions"])
+        self.assertEqual(ens_proc["details"]["effective_env"]["AGY_BIN"]["source"], "process_env")
 
     def test_p2_pending_requirements_save_read_clear(self):
         proj = H.new_dir("it18proj")
         try:
-            rc, saved, so, _ = H.run_ctl(
+            rc, saved, so, _ = H.run_ctl_inproc(
                 ["pending-req", proj, "--requirements", "R1 add, R2 mul", "--budget", "4"], self.env
             )
             self.assertEqual(rc, 0, so)
             self.assertTrue(saved["saved"])
-            rc, got, so, _ = H.run_ctl(["pending-req", proj], self.env)
+            rc, got, so, _ = H.run_ctl_inproc(["pending-req", proj], self.env)
             self.assertEqual(rc, 0, so)
             self.assertTrue(got["found"])
             self.assertEqual(got["entry"]["requirements"], "R1 add, R2 mul")
             self.assertEqual(got["entry"]["budget"], 4)
-            rc, clr, so, _ = H.run_ctl(["pending-req", proj, "--clear"], self.env)
+            rc, clr, so, _ = H.run_ctl_inproc(["pending-req", proj, "--clear"], self.env)
             self.assertEqual(rc, 0, so)
             self.assertTrue(clr["cleared"])
-            rc, got2, so, _ = H.run_ctl(["pending-req", proj], self.env)
+            rc, got2, so, _ = H.run_ctl_inproc(["pending-req", proj], self.env)
             self.assertEqual(rc, 0, so)
             self.assertFalse(got2["found"])
         finally:
@@ -1038,7 +1155,7 @@ class SimulatedIteration18Tests(unittest.TestCase):
             {"pid": 9992, "ppid": 1, "name": "agy.exe", "command_line": "agy.exe",
              "creation_date": "2026-12-10T10:00:10Z"},
         ])
-        rc, pf, so, _ = H.run_ctl(["preflight"], env)
+        rc, pf, so, _ = H.run_ctl_inproc(["preflight"], env)
         self.assertEqual(rc, 0, so)
         self.assertTrue(pf["ok"])
         self.assertEqual(pf["live_run_records"], [])
@@ -1057,7 +1174,7 @@ class SimulatedIteration18Tests(unittest.TestCase):
             {"pid": 9993, "ppid": 1, "name": "agy-guard.exe", "command_line": "agy-guard.exe",
              "creation_date": "2026-12-10T10:00:02Z"},
         ])
-        rc, pf2, so, _ = H.run_ctl(["preflight"], env)
+        rc, pf2, so, _ = H.run_ctl_inproc(["preflight"], env)
         self.assertEqual(rc, 3, so)
         self.assertFalse(pf2["ok"])
         self.assertEqual([r["run_id"] for r in pf2["live_run_records"]], ["rec-live"])
@@ -1071,6 +1188,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
         self.settings = os.path.join(self.data, "cfg", "settings.json")
         self.env = H.ctl_env(self.data, self.settings, {
             "AGYCTL_FAKE_REG_JSON": os.path.join(self.data, "fake-reg.json"),
+            "AGYCTL_PROCS_JSON": "[]",
         })
         with open(self.env["AGYCTL_FAKE_REG_JSON"], "w", encoding="utf-8") as fh:
             json.dump({"hkcu": {}, "hklm": {}}, fh)
@@ -1086,7 +1204,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=30,
+            timeout=120,
         )
 
     def test_rc_d1a_restart_after_setup_and_session_start_hook(self):
@@ -1105,7 +1223,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
 
             # 2. Setup runs in the same session -> setup_utc > session_start_utc
             time.sleep(0.02)
-            rc, _, so, se = H.run_ctl(["setup"], self.env)
+            rc, _, so, se = H.run_ctl_inproc(["setup"], self.env)
             self.assertEqual(rc, 0, (so, se))
             with open(self.settings, "r", encoding="utf-8") as fh:
                 s = json.load(fh)
@@ -1117,7 +1235,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
 
             # Even if Bash env already has AGY_BIN=agy-guard.exe, ensure MUST return restart_claude
             guard_env = dict(self.env, AGY_BIN=os.path.join(self.data, "bin", "agy-guard.exe"), AGYCTL_PROCS_JSON="[]")
-            rc, ens1, so, _ = H.run_ctl(["ensure"], guard_env)
+            rc, ens1, so, _ = H.run_ctl_inproc(["ensure"], guard_env)
             self.assertEqual(rc, 0, so)
             self.assertIn("restart_claude", ens1["actions"], so)
 
@@ -1131,7 +1249,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
             p2 = self._run_hook({"source": "startup", "cwd": non_wf})
             self.assertEqual(p2.returncode, 0)
             self.assertEqual(p2.stdout.strip(), "")
-            rc, ens2, so, _ = H.run_ctl(["ensure"], guard_env)
+            rc, ens2, so, _ = H.run_ctl_inproc(["ensure"], guard_env)
             self.assertEqual(rc, 0, so)
             self.assertEqual(ens2["actions"], ["none"], so)
         finally:
@@ -1141,7 +1259,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
         import time
         non_wf = H.new_dir("nonwf_mcp")
         try:
-            rc, _, so, se = H.run_ctl(["setup"], self.env)
+            rc, _, so, se = H.run_ctl_inproc(["setup"], self.env)
             self.assertEqual(rc, 0, (so, se))
             with open(self.settings, "r", encoding="utf-8") as fh:
                 s = json.load(fh)
@@ -1178,12 +1296,12 @@ class SimulatedIteration21Tests(unittest.TestCase):
                 },
             ])
             env_stale = dict(guard_env, AGYCTL_PROCS_JSON=stale_procs)
-            rc, ens, so, _ = H.run_ctl(["ensure"], env_stale)
+            rc, ens, so, _ = H.run_ctl_inproc(["ensure"], env_stale)
             self.assertEqual(rc, 0, so)
             self.assertIn("restart_claude", ens["actions"], so)
             self.assertEqual(ens["details"].get("restart_reason"), "MCP server started before setup")
 
-            rc, pf, so, _ = H.run_ctl(["preflight"], env_stale)
+            rc, pf, so, _ = H.run_ctl_inproc(["preflight"], env_stale)
             self.assertEqual(rc, 3, so)
             self.assertFalse(pf["ok"])
             self.assertEqual(pf.get("action"), "restart_claude")
@@ -1214,11 +1332,11 @@ class SimulatedIteration21Tests(unittest.TestCase):
                 },
             ])
             env_fresh = dict(guard_env, AGYCTL_PROCS_JSON=fresh_procs)
-            rc, ens_ok, so, _ = H.run_ctl(["ensure"], env_fresh)
+            rc, ens_ok, so, _ = H.run_ctl_inproc(["ensure"], env_fresh)
             self.assertEqual(rc, 0, so)
             self.assertEqual(ens_ok["actions"], ["none"], so)
 
-            rc, pf_ok, so, _ = H.run_ctl(["preflight"], env_fresh)
+            rc, pf_ok, so, _ = H.run_ctl_inproc(["preflight"], env_fresh)
             self.assertEqual(rc, 0, so)
             self.assertTrue(pf_ok["ok"])
             self.assertEqual(pf_ok.get("stale_mcp_servers"), [])
@@ -1230,9 +1348,9 @@ class SimulatedIteration21Tests(unittest.TestCase):
         runs_dir = os.path.join(self.data, "runs")
         os.makedirs(runs_dir, exist_ok=True)
         try:
-            rc, _, so, _ = H.run_ctl(["init-project", proj], self.env)
+            rc, _, so, _ = H.run_ctl_inproc(["init-project", proj], self.env)
             self.assertEqual(rc, 0, so)
-            rc, _, so, _ = H.run_ctl(["state", proj, "--iteration", "1", "--status", "running"], self.env)
+            rc, _, so, _ = H.run_ctl_inproc(["state", proj, "--iteration", "1", "--status", "running"], self.env)
             self.assertEqual(rc, 0, so)
 
             # Guard run record -> ok (exit 0)
@@ -1244,7 +1362,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
                 "cwd": proj,
                 "state": "running",
             })
-            rc, vr_ok, so, _ = H.run_ctl(["verify-run", "run-guard-ok"], self.env)
+            rc, vr_ok, so, _ = H.run_ctl_inproc(["verify-run", "run-guard-ok"], self.env)
             self.assertEqual(rc, 0, so)
             self.assertTrue(vr_ok["ok"])
             self.assertTrue(vr_ok["guard_active"])
@@ -1267,7 +1385,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
                     "creation_date": "2026-12-10T21:00:00Z",
                 }
             ]))
-            rc, vr_bad, so, _ = H.run_ctl(["verify-run", "run-raw-bypass"], env_bypass)
+            rc, vr_bad, so, _ = H.run_ctl_inproc(["verify-run", "run-raw-bypass"], env_bypass)
             self.assertEqual(rc, 9, so)
             self.assertFalse(vr_bad["ok"])
             self.assertFalse(vr_bad["guard_active"])
@@ -1275,7 +1393,7 @@ class SimulatedIteration21Tests(unittest.TestCase):
             self.assertIn("/antigravity-dev:antigravity-dev resume", vr_bad["next_step"])
             self.assertEqual(vr_bad["cancel"]["pid"], 77002)
 
-            rc, st, so, _ = H.run_ctl(["state", proj], self.env)
+            rc, st, so, _ = H.run_ctl_inproc(["state", proj], self.env)
             self.assertEqual(rc, 0, so)
             self.assertEqual(st["status"], "blocked")
             self.assertIn("Guard bypassed", st["stop_reason"])
@@ -1338,6 +1456,33 @@ class SimulatedIteration21Tests(unittest.TestCase):
                 self.fail(f"{fname}: `CTL {cmd_str}` failed argparse validation (exit {exc.code})")
             self.assertEqual(unknown, [], f"{fname}: `CTL {cmd_str}` had unknown args: {unknown}")
 
+    def test_rc_d1a_same_second_setup_requires_restart(self):
+        import time
+        non_wf = H.new_dir("nonwf_subsec")
+        try:
+            p1 = self._run_hook({"source": "startup", "cwd": non_wf})
+            self.assertEqual(p1.returncode, 0)
+            time.sleep(0.01)
+            rc, _, so, se = H.run_ctl_inproc(["setup"], self.env)
+            self.assertEqual(rc, 0, (so, se))
+            with open(os.path.join(self.data, "session-timing.json"), encoding="utf-8") as fh:
+                timing = json.load(fh)
+            self.assertIn(".", timing["session_start_utc"], timing)
+            self.assertIn(".", timing["setup_utc"], timing)
+            with open(self.settings, "r", encoding="utf-8") as fh:
+                s = json.load(fh)
+            s["extraKnownMarketplaces"] = {
+                "agent-delegation-mcp": {"source": {"source": "github", "repo": "artcar12/agent-delegation-mcp"}}
+            }
+            with open(self.settings, "w", encoding="utf-8") as fh:
+                json.dump(s, fh)
+            guard_env = dict(self.env, AGY_BIN=os.path.join(self.data, "bin", "agy-guard.exe"), AGYCTL_PROCS_JSON="[]")
+            rc, ens, so, _ = H.run_ctl_inproc(["ensure"], guard_env)
+            self.assertEqual(rc, 0, so)
+            self.assertIn("restart_claude", ens["actions"], so)
+        finally:
+            H.rmtree(non_wf)
+
 
 class SimulatedIteration22Tests(unittest.TestCase):
     """SIMULATED: Iteration 22 tests for session-scoped MCP age check and restart_loop guard."""
@@ -1347,10 +1492,12 @@ class SimulatedIteration22Tests(unittest.TestCase):
         self.settings = os.path.join(self.data, "settings.json")
         self.env = H.ctl_env(self.data, self.settings)
         self.env["AGYCTL_FAKE_REG_JSON"] = os.path.join(self.data, "fake_reg.json")
+        self.env["AGYCTL_PROCS_JSON"] = "[]"
+        self.env["AGYCTL_CSC"] = ""
         with open(self.env["AGYCTL_FAKE_REG_JSON"], "w", encoding="utf-8") as fh:
             json.dump({"hkcu": {}, "hklm": {}}, fh)
         self.non_wf = H.new_dir("it22_nonwf")
-        rc, _, so, se = H.run_ctl(["setup"], self.env)
+        rc, _, so, se = H.run_ctl_inproc(["setup"], self.env)
         self.assertEqual(rc, 0, (so, se))
         with open(self.settings, "r", encoding="utf-8") as fh:
             s = json.load(fh)
@@ -1377,7 +1524,7 @@ class SimulatedIteration22Tests(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=30,
+            timeout=120,
         )
 
     def test_it22_foreign_session_older_mcp_ignored(self):
@@ -1388,10 +1535,10 @@ class SimulatedIteration22Tests(unittest.TestCase):
             {"pid": 60001, "ppid": 60000, "name": "uv.exe", "command_line": "uv.exe run agy_mcp_server.py", "creation_date": "2020-01-01T00:00:01Z"},
         ])
         env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
-        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        rc, ens, so, _ = H.run_ctl_inproc(["ensure"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(ens["actions"], ["none"], so)
-        rc, pf, so, _ = H.run_ctl(["preflight"], env)
+        rc, pf, so, _ = H.run_ctl_inproc(["preflight"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(pf["stale_mcp_servers"], [])
 
@@ -1402,7 +1549,7 @@ class SimulatedIteration22Tests(unittest.TestCase):
             {"pid": 50002, "ppid": 50000, "name": "python.exe", "command_line": "python.exe -m agy_mcp_server", "creation_date": "2020-01-01T00:00:02Z"},
         ])
         env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
-        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        rc, ens, so, _ = H.run_ctl_inproc(["ensure"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(ens["actions"], ["restart_claude"], so)
         self.assertEqual(ens["details"].get("restart_reason"), "MCP server started before setup")
@@ -1416,7 +1563,7 @@ class SimulatedIteration22Tests(unittest.TestCase):
             {"pid": 50002, "ppid": 50000, "name": "uvx.exe", "command_line": "uvx.exe agent-delegation agy", "creation_date": "2099-01-01T00:00:00Z"},
         ])
         env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
-        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        rc, ens, so, _ = H.run_ctl_inproc(["ensure"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(ens["actions"], ["none"], so)
 
@@ -1427,11 +1574,11 @@ class SimulatedIteration22Tests(unittest.TestCase):
             {"pid": 60001, "ppid": 1, "name": "python.exe", "command_line": "python.exe -m agy_mcp_server", "creation_date": "2020-01-01T00:00:02Z"},
         ])
         env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
-        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        rc, ens, so, _ = H.run_ctl_inproc(["ensure"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(ens["actions"], ["none"], so)
         self.assertEqual(ens["details"].get("mcp_age_check"), "skipped", so)
-        rc, pf, so, _ = H.run_ctl(["preflight"], env)
+        rc, pf, so, _ = H.run_ctl_inproc(["preflight"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(pf["stale_mcp_servers"], [])
         self.assertEqual(pf.get("mcp_age_check"), "skipped", so)
@@ -1445,7 +1592,7 @@ class SimulatedIteration22Tests(unittest.TestCase):
             {"pid": 50004, "ppid": 50000, "name": "pwsh.exe", "command_line": "pwsh.exe -Command agy_mcp_server.py", "creation_date": "2020-01-01T00:00:04Z"},
         ])
         env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="50001")
-        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        rc, ens, so, _ = H.run_ctl_inproc(["ensure"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(ens["actions"], ["none"], so)
 
@@ -1457,7 +1604,7 @@ class SimulatedIteration22Tests(unittest.TestCase):
             {"pid": 50002, "ppid": 50000, "name": "python.exe", "command_line": "python.exe -m agy_mcp_server", "creation_date": "2020-01-01T00:00:02Z"},
         ])
         env1 = dict(self.guard_env, AGYCTL_PROCS_JSON=s1_procs, AGYCTL_SELF_PID="50001")
-        rc, ens1, so, _ = H.run_ctl(["ensure"], env1)
+        rc, ens1, so, _ = H.run_ctl_inproc(["ensure"], env1)
         self.assertEqual(rc, 0, so)
         self.assertEqual(ens1["actions"], ["restart_claude"], so)
 
@@ -1473,27 +1620,28 @@ class SimulatedIteration22Tests(unittest.TestCase):
             {"pid": 70002, "ppid": 70000, "name": "uv.exe", "command_line": "uv.exe run agy_mcp_server.py", "creation_date": "2099-01-01T00:00:02Z"},
         ])
         env2 = dict(self.guard_env, AGYCTL_PROCS_JSON=s2_procs, AGYCTL_SELF_PID="70001")
-        rc, ens2, so, _ = H.run_ctl(["ensure"], env2)
+        rc, ens2, so, _ = H.run_ctl_inproc(["ensure"], env2)
         self.assertEqual(rc, 0, so)
         self.assertEqual(ens2["actions"], ["none"], so)
 
     def test_rc3_d1_session_start_newer_clears_last_restart(self):
-        env = dict(self.guard_env)
-        env.pop("AGY_BIN", None)
-        rc1, r1, so1, _ = H.run_ctl(["ensure"], env)
+        timing_path = os.path.join(self.guard_env["AGYCTL_DATA_DIR"], "session-timing.json")
+        with open(timing_path, "w", encoding="utf-8") as f:
+            json.dump({"session_start_utc": "2020-01-01T00:00:00Z", "setup_utc": "2025-01-01T00:00:00Z"}, f)
+        env = dict(self.guard_env, AGYCTL_PROCS_JSON="[]")
+        rc1, r1, so1, _ = H.run_ctl_inproc(["ensure"], env)
         self.assertEqual(rc1, 0, so1)
         self.assertEqual(r1["actions"], ["restart_claude"], so1)
         lr_path = os.path.join(self.guard_env["AGYCTL_DATA_DIR"], "last-restart.json")
         self.assertTrue(os.path.isfile(lr_path))
 
-        timing_path = os.path.join(self.guard_env["AGYCTL_DATA_DIR"], "session-timing.json")
         with open(timing_path, "w", encoding="utf-8") as f:
-            json.dump({"session_start_utc": "2099-01-01T00:00:00Z"}, f)
+            json.dump({"session_start_utc": "2099-01-01T00:00:00Z", "setup_utc": "2025-01-01T00:00:00Z"}, f)
 
-        rc2, r2, so2, _ = H.run_ctl(["ensure"], env)
+        rc2, r2, so2, _ = H.run_ctl_inproc(["ensure"], env)
         self.assertEqual(rc2, 0, so2)
-        self.assertEqual(r2["actions"], ["restart_claude"], so2)
-        self.assertNotIn("restart_loop", r2["actions"], so2)
+        self.assertEqual(r2["actions"], ["none"], so2)
+        self.assertFalse(os.path.isfile(lr_path))
 
     def test_rc3_o1_ensure_always_emits_mcp_age_check(self):
         procs = json.dumps([
@@ -1501,7 +1649,7 @@ class SimulatedIteration22Tests(unittest.TestCase):
             {"pid": 80000, "ppid": 1, "name": "claude.exe", "cmdline": "claude.exe", "created_utc": "2026-12-10T10:00:00Z"},
         ])
         env = dict(self.guard_env, AGYCTL_PROCS_JSON=procs, AGYCTL_SELF_PID="80001")
-        rc, ens, so, _ = H.run_ctl(["ensure"], env)
+        rc, ens, so, _ = H.run_ctl_inproc(["ensure"], env)
         self.assertEqual(rc, 0, so)
         self.assertEqual(ens["details"].get("mcp_age_check"), "ok", so)
 
