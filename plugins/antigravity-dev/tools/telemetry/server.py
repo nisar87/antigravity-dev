@@ -127,6 +127,25 @@ def _query_dispatches_list(conn, project_id=None, kind=None):
         params.append(kind)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     disp_names = project_display_map(conn)
+    has_md = (
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_decisions'").fetchone()
+        is not None
+    )
+    d_cols = {r[1] for r in conn.execute("PRAGMA table_info(dispatches)").fetchall()}
+    if has_md and "decision_id" in d_cols:
+        md_select = (
+            ", md.decision_id AS md_decision_id, md.utc AS md_utc, md.policy_version AS md_policy_version, "
+            "md.complexity AS md_complexity, md.failures AS md_failures, md.category AS md_category, "
+            "md.learned_from AS md_learned_from, md.start_index AS md_start_index, "
+            "md.selected_model AS md_selected_model, md.selected_pool AS md_selected_pool, "
+            "md.selection_reason AS md_selection_reason, md.outcome AS md_outcome, "
+            "md.resume_after_utc AS md_resume_after_utc, md.candidates_json AS md_candidates_json, "
+            "md.quota_snapshot_json AS md_quota_snapshot_json"
+        )
+        md_join = "LEFT JOIN model_decisions md ON md.decision_id = d.decision_id"
+    else:
+        md_select = ""
+        md_join = ""
     rows = conn.execute(
         f"""
         SELECT d.*, p.name AS project_name,
@@ -138,9 +157,11 @@ def _query_dispatches_list(conn, project_id=None, kind=None):
                u.computed_total_tokens AS agy_computed_total_tokens,
                u.total_mismatch AS agy_total_mismatch,
                u.quality AS agy_quality
+               {md_select}
         FROM dispatches d
         LEFT JOIN projects p ON p.project_id = d.project_id
         LEFT JOIN agy_usage u ON u.dispatch_id = d.dispatch_id
+        {md_join}
         {where}
         ORDER BY COALESCE(d.guard_started_utc, d.wrapper_started_utc, '') DESC, d.dispatch_id DESC
         """,
@@ -171,6 +192,9 @@ def _query_dispatches_list(conn, project_id=None, kind=None):
             "requested_model": r["requested_model"],
             "actual_model": r["actual_model"],
             "selection_reason": r["selection_reason"],
+            "decision_id": r["decision_id"] if "decision_id" in r.keys() else None,
+            "selection_decision": None,
+            "selection_decision_note": "No selection decision recorded (manual choice)",
             "risk_class": r["risk_class"],
             "guarded": r["guarded"],
             "security_flag": int(r["security_flag"] or 0),
@@ -196,6 +220,33 @@ def _query_dispatches_list(conn, project_id=None, kind=None):
             "time_source": r["time_source"],
             "quality": r["quality"],
         }
+        if "md_decision_id" in r.keys() and r["md_decision_id"]:
+            try:
+                md_cands = json.loads(r["md_candidates_json"] or "[]")
+            except ValueError:
+                md_cands = []
+            try:
+                md_qsnap = json.loads(r["md_quota_snapshot_json"] or "{}")
+            except ValueError:
+                md_qsnap = {}
+            item["selection_decision"] = {
+                "decision_id": r["md_decision_id"],
+                "utc": r["md_utc"],
+                "policy_version": r["md_policy_version"],
+                "complexity": r["md_complexity"],
+                "failures": r["md_failures"],
+                "category": r["md_category"],
+                "learned_from": r["md_learned_from"],
+                "start_index": r["md_start_index"],
+                "selected_model": r["md_selected_model"],
+                "selected_pool": r["md_selected_pool"],
+                "selection_reason": r["md_selection_reason"],
+                "outcome": r["md_outcome"],
+                "resume_after_utc": r["md_resume_after_utc"],
+                "candidates": md_cands,
+                "quota_snapshot": md_qsnap,
+            }
+            item["selection_decision_note"] = None
         if r["agy_computed_total_tokens"] is not None:
             item["agy_usage"] = {
                 "input_tokens": int(r["agy_input_tokens"] or 0),
@@ -253,6 +304,9 @@ def _query_live_state(conn, project_id=None):
             "requested_model": r["requested_model"],
             "actual_model": r["actual_model"],
             "selection_reason": r["selection_reason"],
+            "decision_id": r["decision_id"] if "decision_id" in r.keys() else None,
+            "selection_decision": None,
+            "selection_decision_note": "No selection decision recorded (manual choice)",
             "risk_class": r["risk_class"],
             "guarded": r["guarded"],
             "security_flag": int(r["security_flag"] or 0),

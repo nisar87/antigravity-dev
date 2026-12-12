@@ -958,7 +958,8 @@ class SimulatedDashboardD3ViewAndSafetyTests(unittest.TestCase):
             self.assertIn("Cache Read Tokens by Project", views_js)
             self.assertIn("Utility calls", views_js)
             self.assertIn("Refresh Quota", views_js)
-            self.assertIn("rotate(-35", charts_js)
+            self.assertIn("rotate(-30", charts_js)
+            self.assertIn("maxChars = rotateLabels ? 44 : 20", charts_js)
             self.assertIn("fullLabel", charts_js)
             self.assertIn("stale (>1h)", comp_js)
 
@@ -1328,6 +1329,50 @@ class SimulatedDashboardD3ViewAndSafetyTests(unittest.TestCase):
             self.assertIn("final_verified", views_js)
             self.assertIn("supervisor_intermediate", views_js)
             self.assertIn("developer_reported", views_js)
+            self.assertIn("No selection decision recorded (manual choice)", views_js)
+            self.assertIn("Model Selection Decisions", views_js)
+
+    def test_d2_dispatches_and_models_decision_records(self):
+        conn = tel_schema.connect(self.db_path, auto_migrate=False)
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT INTO model_decisions (decision_id, utc, policy_version, complexity, failures, category, "
+                    "start_index, selected_model, selected_pool, selection_reason, outcome, candidates_json, quota_snapshot_json, quality) "
+                    "VALUES ('md-srv-1', '2026-12-12T02:00:00Z', 'ladder-v1:0123456789ab', 'normal', 0, 'feature', "
+                    "1, 'gemini-4-hydrogen-medium', 'Gemini Models', 'complexity=normal, failures=0', 'selected', ?, ?, 'measured')",
+                    (
+                        json.dumps([{"model": "gemini-4-hydrogen-medium", "pool": "Gemini Models", "status": "selected", "reason": "complexity=normal"}]),
+                        json.dumps({"Gemini Models": {"status": "known", "weekly_remaining": 0.9, "h5_remaining": 0.85}}),
+                    ),
+                )
+                conn.execute(
+                    "UPDATE dispatches SET decision_id = 'md-srv-1' WHERE dispatch_id = "
+                    "(SELECT dispatch_id FROM dispatches WHERE project_id = ? ORDER BY dispatch_id LIMIT 1)",
+                    (self.pid_one,),
+                )
+        finally:
+            conn.close()
+
+        with _guard_non_loopback_sockets():
+            cookie = self._authenticate()
+            st_d, _, b_d = self._raw_req("GET", "/api/dispatches", headers={"Cookie": cookie})
+            self.assertEqual(st_d, 200)
+            jd = json.loads(b_d)
+            linked = [x for x in jd["dispatches"] if x.get("decision_id") == "md-srv-1"]
+            manual = [x for x in jd["dispatches"] if not x.get("decision_id")]
+            self.assertTrue(linked, "expected a dispatch linked to md-srv-1")
+            self.assertEqual(linked[0]["selection_decision"]["policy_version"], "ladder-v1:0123456789ab")
+            self.assertIsNone(linked[0]["selection_decision_note"])
+            self.assertTrue(manual, "expected a manual dispatch without decision_id")
+            self.assertIsNone(manual[0]["selection_decision"])
+            self.assertEqual(manual[0]["selection_decision_note"], "No selection decision recorded (manual choice)")
+
+            st_m, _, b_m = self._raw_req("GET", "/api/models", headers={"Cookie": cookie})
+            self.assertEqual(st_m, 200)
+            jm = json.loads(b_m)
+            self.assertTrue(any(d["decision_id"] == "md-srv-1" for d in jm.get("model_decisions", [])))
+            self.assertTrue(any(t.get("selection_decision_note") == "No selection decision recorded (manual choice)" for t in jm.get("full_cycle_tasks", [])))
 
 
 if __name__ == "__main__":

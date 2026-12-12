@@ -1341,10 +1341,15 @@ export function renderDispatchesView(root, { selectedProjectId, apiGet }) {
 
       const detailRow = el("tr", { className: "row-details", hidden: true });
       const detailCell = el("td", { colspan: cols.length });
+      const dec = d.selection_decision;
+      const decSummary = dec
+        ? `${dec.decision_id} (${dec.policy_version || "-"}) · ${dec.complexity || "-"} failures=${dec.failures ?? 0} cat=${dec.category || "-"} start=${dec.start_index ?? "-"}${dec.learned_from ? ` learned=${dec.learned_from}` : ""} · [${(dec.candidates || []).map((c) => `${c.model}: ${c.status} (${c.reason || "-"})`).join("; ")}]`
+        : (d.selection_decision_note || "No selection decision recorded (manual choice)");
       detailCell.appendChild(
         el("div", { className: "muted" }, [
           el("div", { text: `Kind: ${d.dispatch_kind || "dispatch"} | Args: ${d.args_preview || "unavailable"}` }),
           el("div", { text: `Selection reason: ${d.selection_reason || "unavailable"} | Risk: ${d.risk_class || "unavailable"}` }),
+          el("div", { text: `Selection decision: ${decSummary}` }),
           el("div", { text: `Guard: state=${d.guard_state || "-"} started=${d.guard_started_utc || "-"} ended=${d.guard_ended_utc || "-"} [${d.guard_ended_quality || "-"}]` }),
           el("div", { text: `Wrapper: argv0=${d.wrapper_argv0 || "-"} state=${d.wrapper_state || "-"} exit=${d.wrapper_exit_code ?? "-"} verdict=${d.wrapper_verdict || "-"}` }),
           d.security_reason ? el("div", { text: `Security reason: ${d.security_reason}` }) : null,
@@ -1776,6 +1781,7 @@ export function renderModelsView(root, { selectedProjectId, apiGet }) {
       const comparisons = data.comparisons || {};
       const tasks = data.full_cycle_tasks || [];
       const advice = data.advice || [];
+      const decisions = data.model_decisions || [];
 
       function drawDim() {
         clearNode(holder);
@@ -1877,13 +1883,16 @@ export function renderModelsView(root, { selectedProjectId, apiGet }) {
               qualityBadge(tasks.length ? tasks[0].quality : "unavailable"),
             ]),
             buildTable(
-              ["Quality Gate", "Project", "Model", "Lang / Cat", "Risk (Comp/Decl)", "Size", "Dev Tok", "Sup Tok", "Tests P/F", "Corr / Intv", "Wall", "Quality"],
+              ["Quality Gate", "Project", "Model", "Decision", "Lang / Cat", "Risk (Comp/Decl)", "Size", "Dev Tok", "Sup Tok", "Tests P/F", "Corr / Intv", "Wall", "Quality"],
               tasks.map((t) => [
                 t.quality_gate_passed
                   ? statusBadge("PASS", "ok", "check", "Verified & clean quality gate")
                   : statusBadge("FAIL", "danger", "shield-x", (t.quality_gate_reasons || []).join(", ")),
                 t.project_name || "-",
                 t.model || "unknown",
+                t.selection_decision
+                  ? el("span", { className: "mono", text: `${t.selection_decision.decision_id} (${t.selection_decision.policy_version || "-"})` })
+                  : (t.selection_decision_note || "No selection decision recorded (manual choice)"),
                 `${t.language} / ${t.category}`,
                 `${t.computed_risk} / ${t.declared_risk}`,
                 t.size_band,
@@ -1895,6 +1904,28 @@ export function renderModelsView(root, { selectedProjectId, apiGet }) {
                 qualityBadge(t.quality),
               ]),
               "No task activity records yet."
+            ),
+          ])
+        );
+
+        holder.appendChild(
+          el("section", { className: "card" }, [
+            el("div", { className: "card-header" }, [
+              el("h3", { className: "card-title", text: `Model Selection Decisions (${decisions.length})` }),
+              qualityBadge(decisions.length ? "measured" : "unavailable"),
+            ]),
+            buildTable(
+              ["UTC", "Decision ID", "Policy", "Inputs", "Selected", "Candidates", "Quota Snapshot"],
+              decisions.map((dec) => [
+                dec.utc || "-",
+                el("span", { className: "mono", text: dec.decision_id }),
+                el("span", { className: "mono", text: dec.policy_version || "-" }),
+                `${dec.complexity || "-"} / fail=${dec.failures ?? 0} / ${dec.category || "-"} / start=${dec.start_index ?? "-"}${dec.learned_from ? ` / learned=${dec.learned_from}` : ""}`,
+                dec.selected_model ? `${dec.selected_model} (${dec.selected_pool || "-"})` : (dec.outcome || "blocked"),
+                (dec.candidates || []).map((c) => `${c.model}:${c.status}(${c.reason || "-"})`).join("; ") || "-",
+                Object.entries(dec.quota_snapshot || {}).map(([p, s]) => `${p}:${s.status}(w=${s.weekly_remaining ?? "-"},5h=${s.h5_remaining ?? "-"})`).join("; ") || "-",
+              ]),
+              "No selection decision recorded (manual choice)"
             ),
           ])
         );

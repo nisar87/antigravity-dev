@@ -25,6 +25,7 @@ TELEMETRY_DIR = os.path.join(TOOLS_DIR, "telemetry")
 if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
+from telemetry import analytics as tel_analytics  # noqa: E402
 from telemetry import cli as tel_cli  # noqa: E402
 from telemetry import ingest as tel_ingest  # noqa: E402
 from telemetry import report as tel_report  # noqa: E402
@@ -101,6 +102,7 @@ class SimulatedTelemetrySchemaTests(unittest.TestCase):
                 "evidence",
                 "ingest_cursors",
                 "ingest_errors",
+                "model_decisions",
                 "activities",
             }
             self.assertTrue(expected.issubset(tables), f"Missing tables: {expected - tables}")
@@ -2479,6 +2481,114 @@ class SimulatedTelemetryIngestAndReportTests(unittest.TestCase):
             rep_txt = tel_report.format_report_text(rep_txt_obj)
             self.assertIn("No final verified test result recorded", rep_txt)
             self.assertIn("role=final_verified", rep_txt)
+        finally:
+            conn.close()
+
+    def test_d2_model_decisions_migration_ingest_idempotency_and_links(self):
+        # 1. Forward migration v8 -> v9 creates model_decisions and decision_id columns
+        conn_v8 = tel_schema.connect(self.db_path, auto_migrate=False)
+        try:
+            v8_migs = [m for m in tel_schema.MIGRATIONS if m[0] <= 8]
+            ver, _ = tel_schema.migrate(conn_v8, migrations=v8_migs)
+            self.assertEqual(ver, 8)
+            tables_v8 = {r[0] for r in conn_v8.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            self.assertNotIn("model_decisions", tables_v8)
+        finally:
+            conn_v8.close()
+
+        conn_v9 = tel_schema.connect(self.db_path, auto_migrate=True)
+        try:
+            self.assertEqual(tel_schema.get_schema_version(conn_v9), tel_schema.SCHEMA_VERSION)
+            tables_v9 = {r[0] for r in conn_v9.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            self.assertIn("model_decisions", tables_v9)
+            a_cols = {r[1] for r in conn_v9.execute("PRAGMA table_info(activities)").fetchall()}
+            self.assertIn("decision_id", a_cols)
+        finally:
+            conn_v9.close()
+
+        # 2. Ingest model-decisions.jsonl + state.json (one linked dispatch, one manual dispatch)
+        os.makedirs(self.data_dir, exist_ok=True)
+        proj = os.path.join(self.root, "proj-d2")
+        os.makedirs(os.path.join(proj, ".agent-runs", "antigravity-dev"), exist_ok=True)
+        dec1 = {
+            "decision_id": "md-0001",
+            "utc": "2026-12-12T01:00:00Z",
+            "policy_version": "ladder-v1:abc123def456",
+            "complexity": "normal",
+            "failures": 0,
+            "category": "feature",
+            "learned_from": None,
+            "start_index": 1,
+            "candidates": [
+                {"model": "gemini-4-hydrogen-low", "pool": "Gemini Models", "status": "filtered", "reason": "before_start_index"},
+                {"model": "gemini-4-hydrogen-medium", "pool": "Gemini Models", "status": "selected", "reason": "complexity=normal, failures=0"},
+            ],
+            "quota_snapshot": {"Gemini Models": {"status": "known", "weekly_remaining": 0.9, "h5_remaining": 0.9, "reserve": 0.15}},
+            "selected_model": "gemini-4-hydrogen-medium",
+            "selected_pool": "Gemini Models",
+            "selection_reason": "complexity=normal, failures=0",
+            "outcome": "selected",
+            "resume_after_utc": None,
+        }
+        md_path = os.path.join(self.data_dir, "model-decisions.jsonl")
+        with open(md_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(dec1) + "\n")
+
+        with open(os.path.join(proj, ".agent-runs", "antigravity-dev", "state.json"), "w", encoding="utf-8") as fh:
+            json.dump({
+                "schema": 1,
+                "project": proj,
+                "iteration": 2,
+                "status": "running",
+                "dispatches": [
+                    {
+                        "utc": "2026-12-12T01:00:05Z",
+                        "iteration": 1,
+                        "run_id": "run-dec-1",
+                        "model": "gemini-4-hydrogen-medium",
+                        "selection_reason": "complexity=normal, failures=0",
+                        "decision_id": "md-0001",
+                        "risk_class": "low",
+                    },
+                    {
+                        "utc": "2026-12-12T01:05:00Z",
+                        "iteration": 2,
+                        "run_id": "run-man-2",
+                        "model": "gemini-4-carbon-medium",
+                        "selection_reason": "manual choice",
+                        "decision_id": None,
+                        "risk_class": "medium",
+                    },
+                ],
+            }, fh)
+
+        st1 = tel_ingest.ingest_all(self.db_path, data_dir=self.data_dir, projects=[proj])
+        self.assertEqual(st1["rows_inserted"]["model_decisions"], 1)
+
+        # Idempotent re-ingest
+        st2 = tel_ingest.ingest_all(self.db_path, data_dir=self.data_dir, projects=[proj])
+        self.assertEqual(st2["rows_inserted"]["model_decisions"], 0)
+        self.assertEqual(st2["rows_updated"]["model_decisions"], 0)
+        self.assertEqual(st2["totals"]["inserted"], 0)
+        self.assertEqual(st2["totals"]["updated"], 0)
+
+        # Incremental append ingests only new line
+        dec2 = dict(dec1, decision_id="md-0002", utc="2026-12-12T01:10:00Z")
+        with open(md_path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(dec2) + "\n")
+        st3 = tel_ingest.ingest_all(self.db_path, data_dir=self.data_dir, projects=[proj])
+        self.assertEqual(st3["rows_inserted"]["model_decisions"], 1)
+
+        conn = tel_schema.connect(self.db_path, auto_migrate=False)
+        try:
+            pid = tel_ingest.project_hash(tel_ingest.norm_path(proj))
+            mp = tel_analytics.build_models_analytics_payload(conn, project_id=pid)
+            self.assertEqual(len(mp["model_decisions"]), 1)
+            self.assertEqual(mp["model_decisions"][0]["decision_id"], "md-0001")
+            by_act = {t["requested_model"]: t for t in mp["full_cycle_tasks"]}
+            self.assertEqual(by_act["gemini-4-hydrogen-medium"]["selection_decision"]["decision_id"], "md-0001")
+            self.assertIsNone(by_act["gemini-4-carbon-medium"]["selection_decision"])
+            self.assertEqual(by_act["gemini-4-carbon-medium"]["selection_decision_note"], "No selection decision recorded (manual choice)")
         finally:
             conn.close()
 

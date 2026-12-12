@@ -250,6 +250,90 @@ class SimulatedO3FixHooksAndEnvTests(unittest.TestCase):
         finally:
             os.unlink(inc_path)
 
+    def test_d4_pre_dispatch_allowed_model_union_and_gates(self):
+        def _payload(model):
+            return {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "mcp__plugin_agent-delegation_agy-wrapper__dispatch_agy",
+                "tool_input": {"model": model, "prompt": "do work", "cwd": self.root},
+            }
+
+        # 1. hydrogen-high is refused by default (not in ladder, not AGY_MCP_MODEL, not extra_allowed_models)
+        rc, d, _, _ = self._run_pre_hook(payload=_payload("gemini-4-hydrogen-high"))
+        self._assert_denied(rc, d, "allowed model")
+
+        # 2. Allowed when configured as managed default model (AGY_MCP_MODEL in settings + env)
+        with open(self.settings, encoding="utf-8") as fh:
+            orig_settings = json.load(fh)
+        try:
+            mod_settings = json.loads(json.dumps(orig_settings))
+            mod_settings.setdefault("env", {})["AGY_MCP_MODEL"] = "gemini-4-hydrogen-high"
+            with open(self.settings, "w", encoding="utf-8") as fh:
+                json.dump(mod_settings, fh)
+            rc, d, _, _ = self._run_pre_hook(
+                env=dict(self.ok_env, AGY_MCP_MODEL="gemini-4-hydrogen-high"),
+                payload=_payload("gemini-4-hydrogen-high"),
+            )
+            self.assertEqual(rc, 0, d)
+        finally:
+            with open(self.settings, "w", encoding="utf-8") as fh:
+                json.dump(orig_settings, fh)
+
+        # 3. Allowed after config set extra_allowed_models
+        rc_cfg, d_cfg, so_cfg, _ = H.run_ctl_inproc(
+            ["config", "set", "extra_allowed_models", "gemini-4-hydrogen-high"], self.ok_env
+        )
+        self.assertEqual(rc_cfg, 0, so_cfg)
+        rc, d, _, _ = self._run_pre_hook(payload=_payload("gemini-4-hydrogen-high"))
+        self.assertEqual(rc, 0, d)
+
+        # 4. xhigh still refused when allow_xhigh=false even if present in config/settings
+        cfg_path = os.path.join(self.data, "config.json")
+        with open(cfg_path, encoding="utf-8") as fh:
+            cfg_data = json.load(fh)
+        cfg_data["extra_allowed_models"] = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"]
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump(cfg_data, fh)
+        rc, d, _, _ = self._run_pre_hook(payload=_payload("gemini-4-hydrogen-xhigh"))
+        self._assert_denied(rc, d, "allow_xhigh")
+
+        # 5. invalid-models.json still refused even if in extra_allowed_models
+        inv_path = os.path.join(self.data, "invalid-models.json")
+        with open(inv_path, "w", encoding="utf-8") as fh:
+            json.dump(["gemini-4-hydrogen-high"], fh)
+        try:
+            rc, d, _, _ = self._run_pre_hook(payload=_payload("gemini-4-hydrogen-high"))
+            self._assert_denied(rc, d, "invalid")
+        finally:
+            os.unlink(inv_path)
+
+        # 6. Pool quota gate (below-reserve) still refuses even when model is allowed
+        scn_path = os.path.join(self.root, "below_reserve_scn.json")
+        with open(scn_path, "w", encoding="utf-8") as fh:
+            json.dump({
+                "usage": {
+                    "groups": {
+                        "Gemini Models": {"weekly": 0.90, "5h": 0.10, "5h_reset": "2026-12-12T12:00:00Z"},
+                        "Claude and GPT models": {"weekly": 0.90, "5h": 0.90},
+                    }
+                }
+            }, fh)
+        rc, d, _, _ = self._run_pre_hook(
+            env=dict(self.ok_env, MOCK_AGY_SCENARIO=scn_path),
+            payload=_payload("gemini-4-hydrogen-high"),
+        )
+        self._assert_denied(rc, d, "reserve")
+
+        # 7. Explicit allowed_models restricts even when extra_allowed_models / AGY_MCP_MODEL set
+        rc_al, _, so_al, _ = H.run_ctl_inproc(
+            ["config", "set", "allowed_models", '["gemini-4-hydrogen-low"]'], self.ok_env
+        )
+        self.assertEqual(rc_al, 0, so_al)
+        rc, d, _, _ = self._run_pre_hook(payload=_payload("gemini-4-hydrogen-high"))
+        self._assert_denied(rc, d, "allowed model")
+        rc, d, _, _ = self._run_pre_hook(payload=_payload("gemini-4-hydrogen-low"))
+        self.assertEqual(rc, 0, d)
+
     def test_incident_20261211_unguarded_dispatch_after_desktop_update(self):
         # settings.json has AGY_BIN=guard (from setup), HKCU has AGY_BIN=raw agy.exe,
         # MCP server env inherits HKCU (tested both with hook env inheriting HKCU and with settings.json AGY_BIN).

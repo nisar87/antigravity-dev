@@ -881,6 +881,7 @@ import shlex
 import glob
 import shutil
 import tempfile
+import uuid
 try:
     import winreg
 except ImportError:
@@ -2625,15 +2626,54 @@ def load_config(args):
     }
     if isinstance(raw.get("allowed_models"), list):
         cfg["allowed_models"] = [str(x) for x in raw["allowed_models"] if isinstance(x, str) and x.strip()]
+    if isinstance(raw.get("extra_allowed_models"), list):
+        cfg["extra_allowed_models"] = [str(x) for x in raw["extra_allowed_models"] if isinstance(x, str) and x.strip()]
     if isinstance(raw.get("crg_bin"), str):
         cfg["crg_bin"] = raw["crg_bin"]
     return cfg
 
 
-def get_allowed_models(cfg):
-    raw_list = cfg.get("allowed_models") if isinstance(cfg.get("allowed_models"), list) and cfg.get("allowed_models") else cfg.get("ladder", DEFAULT_LADDER)
+def managed_default_models(args):
+    """AGY_MCP_MODEL from the plugin-managed settings env and the process env (D4)."""
+    vals = []
+    try:
+        s = read_json(settings_path(args), {}) or {}
+        v = (s.get("env") or {}).get("AGY_MCP_MODEL") if isinstance(s, dict) and isinstance(s.get("env"), dict) else None
+        if isinstance(v, str) and v.strip():
+            vals.append(v.strip())
+    except Exception:
+        pass
+    pv = (os.environ.get("AGY_MCP_MODEL") or "").strip()
+    if pv:
+        vals.append(pv)
+    return vals
+
+
+def get_allowed_models(cfg, args=None):
+    """Single allowed-model set shared by the pre-dispatch gate (D4) and rank_models (D5).
+
+    An explicit non-empty `allowed_models` restriction wins unchanged. Otherwise the set is
+    ladder UNION the managed default model (AGY_MCP_MODEL; only when `args` is given) UNION
+    `extra_allowed_models`. `-xhigh` always requires allow_xhigh. Quota/invalid gates are separate.
+    """
+    explicit = cfg.get("allowed_models")
+    if isinstance(explicit, list) and explicit:
+        raw_list = list(explicit)
+    else:
+        raw_list = list(cfg.get("ladder") or DEFAULT_LADDER)
+        if args is not None:
+            raw_list += managed_default_models(args)
+        raw_list += list(cfg.get("extra_allowed_models") or [])
     allow_xhigh = bool(cfg.get("allow_xhigh", False))
-    return [m for m in raw_list if allow_xhigh or not str(m).lower().endswith("-xhigh")]
+    result = []
+    for m in raw_list:
+        m = str(m).strip()
+        if not m or m in result:
+            continue
+        if not allow_xhigh and m.lower().endswith("-xhigh"):
+            continue
+        result.append(m)
+    return result
 
 
 def get_pool_reserve(cfg, pool):
@@ -2647,8 +2687,13 @@ def cmd_config(args):
     cfg = load_config(args)
     if args.action == "get":
         if not args.key:
-            return out({"ok": True, "config": cfg, "default_reserve": DEFAULT_RESERVE})
+            return out({"ok": True, "config": cfg, "default_reserve": DEFAULT_RESERVE,
+                        "effective_allowed_models": get_allowed_models(cfg, args)})
         key = args.key
+        if key == "extra_allowed_models":
+            return out({"ok": True, "key": key, "value": list(cfg.get("extra_allowed_models") or [])})
+        if key == "effective_allowed_models":
+            return out({"ok": True, "key": key, "value": get_allowed_models(cfg, args)})
         if key.startswith("reserve."):
             pool = key[len("reserve."):]
             return out({"ok": True, "key": key, "value": get_pool_reserve(cfg, pool)})
@@ -2690,6 +2735,37 @@ def cmd_config(args):
             return out({"ok": False, "error": "{} must be a non-empty list of model ids".format(key)}, 2)
         val = parsed
         cfg[key] = val
+    elif key == "extra_allowed_models":
+        try:
+            parsed = json.loads(raw_val) if raw_val.strip().startswith("[") else [
+                x.strip() for x in raw_val.split(",") if x.strip()
+            ]
+        except ValueError as exc:
+            return out({"ok": False, "error": "invalid extra_allowed_models JSON: " + str(exc)}, 2)
+        if not isinstance(parsed, list) or not all(isinstance(x, str) and x.strip() for x in parsed):
+            return out({"ok": False, "error": "extra_allowed_models must be a list of model ids"}, 2)
+        parsed = [x.strip() for x in parsed]
+        refused = {}
+        invalid = set(read_json(invalid_models_path(args), []) or [])
+        for mid in parsed:
+            if mid.lower().endswith("-xhigh") and not cfg.get("allow_xhigh", False):
+                refused[mid] = "xhigh requires allow_xhigh=true"
+            elif mid in invalid:
+                refused[mid] = "marked invalid in invalid-models.json"
+        ids = None
+        if parsed and not refused:
+            ids, _dm, agy_err = list_agy_models_with_names()
+            if ids is None and not getattr(args, "offline_ok", False):
+                return out({"ok": False, "error": "cannot validate model ids: `agy models` unavailable ({}); "
+                            "re-run with --offline-ok to accept unvalidated ids".format(agy_err)}, 2)
+            if ids is not None:
+                for mid in parsed:
+                    if mid not in ids:
+                        refused[mid] = "not listed by `agy models`"
+        if refused:
+            return out({"ok": False, "error": "extra_allowed_models refused", "refused": refused}, 2)
+        val = parsed
+        cfg["extra_allowed_models"] = val
     elif key == "crg_bin":
         val = raw_val.strip()
         cfg["crg_bin"] = val
@@ -2943,7 +3019,7 @@ def pool_blocked(q, pool):
     return None
 
 
-def rank_models(ids, tier, allow_xhigh, excluded, usage=None, display_map=None):
+def rank_models(ids, tier, allow_xhigh, excluded, usage=None, display_map=None, allowed_models=None):
     if tier == "simple":
         order = ["-low", "-medium"]
     elif tier == "normal":
@@ -2952,15 +3028,19 @@ def rank_models(ids, tier, allow_xhigh, excluded, usage=None, display_map=None):
         order = ["-high"] + (["-xhigh"] if allow_xhigh else [])
     prefer = (os.environ.get("AGYCTL_PREFER_FAMILY") or "hydrogen").lower()
     allow_env = os.environ.get("AGYCTL_ALLOW_POOLS")
-    allowed_pools = [x.strip() for x in allow_env.split(",")] if allow_env else None
+    allowed_pools = [x.strip() for x in allow_env.split(",") if x.strip()] if allow_env else None
+    if allowed_models is None:
+        allowed_set = set(get_allowed_models({"ladder": DEFAULT_LADDER, "allow_xhigh": bool(allow_xhigh)}))
+    else:
+        allowed_set = set(allowed_models)
     cands = []
     for mid in ids:
         pool = model_pool(mid, usage, display_map)
         if mid in excluded:
             continue
-        if allowed_pools is not None and pool not in allowed_pools:
+        if mid not in allowed_set:
             continue
-        if allowed_pools is None and not mid.lower().startswith("gemini-"):
+        if allowed_pools is not None and pool not in allowed_pools:
             continue
         low = mid.lower()
         if low.endswith("-xhigh") and not allow_xhigh:
@@ -2973,17 +3053,25 @@ def rank_models(ids, tier, allow_xhigh, excluded, usage=None, display_map=None):
     return [c[2] for c in cands]
 
 
-def pick_model(args, tier="complex", allow_xhigh=False, ids=None):
+def pick_model(args, tier="complex", allow_xhigh=False, ids=None, enforce_allowed=True):
     err = None
     display_map = {}
     if ids is None:
         ids, display_map, err = list_agy_models_with_names()
     if ids is None:
         return None, {"error": err}
+    cfg = load_config(args)
+    eff_allow_xhigh = bool(allow_xhigh) or bool(cfg.get("allow_xhigh", False))
+    if enforce_allowed:
+        allowed = get_allowed_models(dict(cfg, allow_xhigh=eff_allow_xhigh), args)
+    else:
+        allowed = [m for m in ids if eff_allow_xhigh or not str(m).lower().endswith("-xhigh")]
     invalid = set(read_json(invalid_models_path(args), []) or [])
     q = load_quota(args)
     blocked = {m for m in ids if pool_blocked(q, model_pool(m, None, display_map))}
-    ranked = rank_models(ids, tier, allow_xhigh, invalid | blocked, None, display_map)
+    ranked = rank_models(
+        ids, tier, eff_allow_xhigh, invalid | blocked, None, display_map, allowed_models=allowed
+    )
     info = {"models": ids, "tier": tier, "excluded_invalid": sorted(invalid & set(ids)),
             "excluded_quota_blocked": sorted(blocked), "candidates": ranked}
     return (ranked[0] if ranked else None), info
@@ -3000,6 +3088,62 @@ def load_model_stats(args):
     return st
 
 
+MODEL_DECISIONS_MAX_BYTES = 2 * 1024 * 1024
+
+
+def model_decisions_path(args):
+    return os.path.join(data_dir(args), "model-decisions.jsonl")
+
+
+def _policy_version(ladder):
+    raw = json.dumps(list(ladder), separators=(",", ":"), ensure_ascii=False)
+    return "ladder-v1:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def append_jsonl_capped(path, obj, max_bytes=MODEL_DECISIONS_MAX_BYTES):
+    """Append a compact JSON object to a JSONL file atomically while enforcing a byte size cap."""
+    new_line = json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n"
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    with _MutexGuard(path, prefix="AgyDevJsonl-"):
+        lines = []
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                lines = [ln if ln.endswith("\n") else ln + "\n" for ln in fh if ln.strip()]
+        lines.append(new_line)
+        if max_bytes and max_bytes > 0:
+            encoded = [ln.encode("utf-8") for ln in lines]
+            total = sum(len(b) for b in encoded)
+            while total > max_bytes and len(lines) > 1:
+                total -= len(encoded.pop(0))
+                lines.pop(0)
+        atomic_write_text(path, "".join(lines))
+
+
+def _decision_quota_snapshot(cfg, usage, q, pools):
+    snap = {}
+    usage_pools = (usage.get("pools") or {}) if isinstance(usage, dict) else {}
+    q_pools = (q.get("pools") or {}) if isinstance(q, dict) else {}
+    for pool_name in sorted(set(pools) | set(usage_pools.keys()) | set(q_pools.keys())):
+        if not pool_name or pool_name == "unknown":
+            continue
+        pinfo = usage_pools.get(pool_name) if isinstance(usage_pools.get(pool_name), dict) else {}
+        qent = pool_blocked(q, pool_name)
+        w = pinfo.get("weekly") if isinstance(pinfo.get("weekly"), dict) else {}
+        h5 = pinfo.get("5h") if isinstance(pinfo.get("5h"), dict) else {}
+        snap[pool_name] = {
+            "status": pinfo.get("status") or "unknown",
+            "weekly_remaining": w.get("remaining_fraction"),
+            "weekly_reset_utc": w.get("reset_time"),
+            "h5_remaining": h5.get("remaining_fraction"),
+            "h5_reset_utc": h5.get("reset_time"),
+            "reserve": get_pool_reserve(cfg, pool_name),
+            "limit_hit": bool(qent),
+            "limit_reset_utc": qent.get("reset_utc") if qent else None,
+        }
+    return snap
+
+
 def select_model(args):
     cfg = load_config(args)
     ids, display_map, err = list_agy_models_with_names()
@@ -3012,18 +3156,59 @@ def select_model(args):
     failures = max(0, int(getattr(args, "failures", 0) or 0))
     category = getattr(args, "category", None) or "general"
 
+    ladder = list(cfg.get("ladder") or DEFAULT_LADDER)
+    policy_version = _policy_version(ladder)
+    decision_id = "md-" + uuid.uuid4().hex[:16]
+    utc = iso(now_utc())
+
+    evaluations = []
     candidates = []
-    for mid in cfg["ladder"]:
-        if mid not in id_set or mid in invalid:
+    cand_ladder_indices = []
+    for l_idx, mid in enumerate(ladder):
+        pool_guess = model_pool(mid, None, display_map)
+        if mid not in id_set:
+            evaluations.append({"model": mid, "pool": pool_guess, "status": "filtered", "reason": "not_in_agy_models"})
+            continue
+        if mid in invalid:
+            evaluations.append({"model": mid, "pool": pool_guess, "status": "filtered", "reason": "invalid_model"})
             continue
         low = mid.lower()
         if low.endswith("-xhigh") and not allow_xhigh:
+            evaluations.append({"model": mid, "pool": pool_guess, "status": "filtered", "reason": "filtered_xhigh"})
             continue
         if low.endswith("-high") and not (complexity == "complex" or failures >= 2):
+            evaluations.append({"model": mid, "pool": pool_guess, "status": "filtered", "reason": "filtered_high_tier"})
             continue
+        evaluations.append({"model": mid, "pool": pool_guess, "status": "not_reached", "reason": "pending"})
         candidates.append(mid)
+        cand_ladder_indices.append(l_idx)
+
     if not candidates:
-        return {"ok": False, "error": "no eligible ladder candidates present in agy models"}, 6
+        record = {
+            "decision_id": decision_id,
+            "utc": utc,
+            "policy_version": policy_version,
+            "complexity": complexity,
+            "failures": failures,
+            "category": category,
+            "learned_from": None,
+            "start_index": None,
+            "candidates": evaluations,
+            "quota_snapshot": {},
+            "selected_model": None,
+            "selected_pool": None,
+            "selection_reason": "no_eligible_candidates",
+            "outcome": "no_eligible_candidates",
+            "resume_after_utc": None,
+        }
+        append_jsonl_capped(model_decisions_path(args), record)
+        return {
+            "ok": False,
+            "error": "no eligible ladder candidates present in agy models",
+            "decision_id": decision_id,
+            "policy_version": policy_version,
+            "decision": record,
+        }, 6
 
     base_idx = {"simple": 0, "normal": 1, "complex": 2}[complexity]
     learned_from = None
@@ -3038,10 +3223,20 @@ def select_model(args):
     start_idx = min(base_idx + failures, len(candidates) - 1)
     usage = fetch_usage()
     q = load_quota(args)
+    for ev in evaluations:
+        ev["pool"] = model_pool(ev["model"], usage, display_map)
+    quota_snapshot = _decision_quota_snapshot(cfg, usage, q, [ev["pool"] for ev in evaluations])
+
+    for c_idx in range(start_idx):
+        l_idx = cand_ladder_indices[c_idx]
+        evaluations[l_idx]["status"] = "filtered"
+        evaluations[l_idx]["reason"] = "before_start_index"
+
     blocked_details = []
     for idx in range(start_idx, len(candidates)):
         mid = candidates[idx]
-        pool = model_pool(mid, usage, display_map)
+        l_idx = cand_ladder_indices[idx]
+        pool = evaluations[l_idx]["pool"]
         gate = check_pool_gate(args, cfg, usage, q, pool, model=mid)
         if not gate["blocked"]:
             reasons = ["complexity=" + complexity, "failures=" + str(failures)]
@@ -3049,20 +3244,68 @@ def select_model(args):
                 reasons.append("learned_cheaper=" + learned_from)
             if idx > start_idx:
                 reasons.append("switched_pool=" + pool)
+            reason_str = ", ".join(reasons)
+            evaluations[l_idx]["status"] = "selected"
+            evaluations[l_idx]["reason"] = reason_str
+            for rem_idx in range(idx + 1, len(candidates)):
+                rem_l_idx = cand_ladder_indices[rem_idx]
+                evaluations[rem_l_idx]["status"] = "not_reached"
+                evaluations[rem_l_idx]["reason"] = "after_selected"
+            record = {
+                "decision_id": decision_id,
+                "utc": utc,
+                "policy_version": policy_version,
+                "complexity": complexity,
+                "failures": failures,
+                "category": category,
+                "learned_from": learned_from,
+                "start_index": start_idx,
+                "candidates": evaluations,
+                "quota_snapshot": quota_snapshot,
+                "selected_model": mid,
+                "selected_pool": pool,
+                "selection_reason": reason_str,
+                "outcome": "selected",
+                "resume_after_utc": None,
+            }
+            append_jsonl_capped(model_decisions_path(args), record)
             return {
                 "ok": True,
                 "model": mid,
                 "pool": pool,
-                "reason": ", ".join(reasons),
+                "reason": reason_str,
                 "start_index": start_idx,
                 "candidates": candidates,
+                "decision_id": decision_id,
+                "policy_version": policy_version,
+                "decision": record,
             }, 0
+        evaluations[l_idx]["status"] = "rejected"
+        evaluations[l_idx]["reason"] = gate.get("reason") or "blocked"
         blocked_details.append(gate)
 
     resumes = [(parse_iso(g.get("resume_after_utc")), g.get("resume_after_utc"))
                for g in blocked_details if g.get("resume_after_utc")]
     resumes = [(dt, raw) for dt, raw in resumes if dt is not None]
     earliest = min(resumes, key=lambda x: x[0])[1] if resumes else None
+    record = {
+        "decision_id": decision_id,
+        "utc": utc,
+        "policy_version": policy_version,
+        "complexity": complexity,
+        "failures": failures,
+        "category": category,
+        "learned_from": learned_from,
+        "start_index": start_idx,
+        "candidates": evaluations,
+        "quota_snapshot": quota_snapshot,
+        "selected_model": None,
+        "selected_pool": None,
+        "selection_reason": "all_candidates_blocked",
+        "outcome": "all_candidates_blocked",
+        "resume_after_utc": earliest,
+    }
+    append_jsonl_capped(model_decisions_path(args), record)
     return {
         "ok": False,
         "blocked": True,
@@ -3070,6 +3313,9 @@ def select_model(args):
         "resume_after_utc": earliest,
         "candidates": candidates[start_idx:],
         "details": blocked_details,
+        "decision_id": decision_id,
+        "policy_version": policy_version,
+        "decision": record,
     }, 8
 
 
@@ -3189,7 +3435,11 @@ def cmd_quota_record(args):
         ids = res.get("available") or None
         nxt, _info = pick_model(args, args.tier or "normal", False, ids=ids)
         if nxt is None and ids:
-            nxt, _info = pick_model(args, args.tier or "normal", False)
+            cfg_inv = load_config(args)
+            if not cfg_inv.get("allowed_models"):
+                nxt, _info = pick_model(args, args.tier or "normal", False, ids=ids, enforce_allowed=False)
+            if nxt is None:
+                nxt, _info = pick_model(args, args.tier or "normal", False)
         if nxt is None:
             nxt = DEFAULT_LADDER[1]
         res["next_model"] = nxt
@@ -7042,12 +7292,15 @@ def cmd_record_dispatch(args):
         if rc_h == 0:
             head = so_h.strip()
     it_num = args.iteration if args.iteration is not None else st.get("iteration", 0)
+    decision_id = (getattr(args, "decision_id", None) or "").strip() or None
     entry = {
         "utc": iso(now_utc()),
         "iteration": it_num,
         "run_id": args.run_id,
         "model": args.model,
         "selection_reason": args.selection_reason.strip(),
+        "decision_id": decision_id,
+        "selection_mode": "select" if decision_id else "manual",
         "risk_class": risk_class,
         "risk_hints": high_hints,
         "paths": raw_paths,
@@ -7974,7 +8227,7 @@ def _evaluate_pre_dispatch_platform_and_incidents(args):
 
 def _evaluate_pre_dispatch_env_and_model(args, model, reg_reader=None):
     cfg = load_config(args)
-    allowed_models = get_allowed_models(cfg)
+    allowed_models = get_allowed_models(cfg, args)
     model = str(model or "").strip()
     if not model:
         return (
@@ -9489,6 +9742,8 @@ def build_parser():
     p.add_argument("action", choices=["get", "set"])
     p.add_argument("key", nargs="?")
     p.add_argument("value", nargs="?")
+    p.add_argument("--offline-ok", action="store_true",
+                   help="extra_allowed_models: accept ids when `agy models` is unavailable")
     p = sp("models", cmd_models)
     p.add_argument("--pick", action="store_true")
     p.add_argument("--tier", choices=["simple", "complex"])
@@ -9620,6 +9875,7 @@ def build_parser():
     p.add_argument("--run-id", default=None)
     p.add_argument("--model", required=True)
     p.add_argument("--reason", "--selection-reason", dest="selection_reason", required=True)
+    p.add_argument("--decision-id", default=None)
     p.add_argument("--risk", "--risk-class", dest="risk_class", choices=["low", "medium", "high"], default=None)
     p.add_argument("--paths", nargs="*", default=None)
     p.add_argument("--head", default=None)

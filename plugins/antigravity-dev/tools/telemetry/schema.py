@@ -9,7 +9,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 QUALITY_VALUES = (
     "measured",
@@ -738,6 +738,43 @@ def _migrate_v8(conn):
     conn.execute("DELETE FROM ingest_cursors WHERE source_kind IN ('project_state', 'audit_log_md', 'tracker_md', 'dev_report_md')")
 
 
+def _migrate_v9(conn):
+    """Create model_decisions table and add decision_id link on dispatches and activities."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS model_decisions (
+            decision_id TEXT PRIMARY KEY,
+            utc TEXT NOT NULL,
+            policy_version TEXT NOT NULL,
+            complexity TEXT,
+            failures INTEGER NOT NULL DEFAULT 0,
+            category TEXT,
+            learned_from TEXT,
+            start_index INTEGER,
+            selected_model TEXT,
+            selected_pool TEXT,
+            selection_reason TEXT,
+            outcome TEXT,
+            resume_after_utc TEXT,
+            candidates_json TEXT NOT NULL DEFAULT '[]',
+            quota_snapshot_json TEXT NOT NULL DEFAULT '{}',
+            quality TEXT NOT NULL DEFAULT 'measured' CHECK (quality IN ('measured','reported','imported','declared','estimated','unavailable'))
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_model_decisions_utc ON model_decisions(utc DESC)")
+    d_cols = {r[1] for r in conn.execute("PRAGMA table_info(dispatches)").fetchall()}
+    if "decision_id" not in d_cols:
+        conn.execute("ALTER TABLE dispatches ADD COLUMN decision_id TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dispatches_decision ON dispatches(decision_id)")
+    a_cols = {r[1] for r in conn.execute("PRAGMA table_info(activities)").fetchall()}
+    if "decision_id" not in a_cols:
+        conn.execute("ALTER TABLE activities ADD COLUMN decision_id TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_activities_decision ON activities(decision_id)")
+    # Force idempotent re-ingest of state.json so existing decision_id links populate on upgraded DBs.
+    conn.execute("DELETE FROM ingest_cursors WHERE source_kind = 'project_state'")
+
+
 MIGRATIONS = (
     (1, "initial telemetry schema", _migrate_v1),
     (2, "dispatch guarded/security flags, estimated guard end quality, ingest_errors", _migrate_v2),
@@ -747,6 +784,7 @@ MIGRATIONS = (
     (6, "per-assembly test_run_parts table", _migrate_v6),
     (7, "quota_snapshots snapshot_role/pair_key/iteration_num for canonical dispatch-pair consumption", _migrate_v7),
     (8, "test_runs role/recorded_utc/verified_ref for AUD-T-01 final_verified separation", _migrate_v8),
+    (9, "model_decisions table and decision_id link on dispatches and activities", _migrate_v9),
 )
 
 

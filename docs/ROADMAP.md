@@ -29,3 +29,11 @@
 - **Status:** Design proposed, not started (branch `dashboard/0.11` after `v0.10` is verified).
 - **Proposal:** [PROPOSAL.md](dashboard/PROPOSAL.md)
 - **v0.10 prerequisite:** Record per-dispatch `selection_reason` and `risk_class` only; defer SQLite WAL ingester, `agyctl dashboard` local web UI, model/full-cycle analytics, and adaptive selection policy suggestions to `v0.11`.
+
+## Model selection: next controlled optimization phase (recorded 2026-12-12)
+
+- **Status:** Recorded, not implemented. The original ladder selection policy (`ladder-v1`) is preserved unchanged for the A/B.
+- **D1 - no cross-pool balancing:** the ladder walks pools in fixed order; it does not balance consumption across the Gemini and Claude/GPT pools.
+- **D3 - 'complex' starts at carbon-medium:** `-high` models are reached only after failures (or by the ladder position), never as the first choice.
+- **Next phase:** evidence-based selection considering task complexity, model capabilities, available quota, reset times, historical quality, lifecycle consumption and correction rates, with controlled evaluation of alternative models. No assumption that Claude or Gemini is more efficient without measured evidence. Keep the 15% reserve, no paid overages, independent verification.
+- **Inputs available now:** per-dispatch model decision records (`model-decisions.jsonl`, RC-FIX-2/D2) with candidate statuses, reasons and the quota snapshot used.

@@ -33,6 +33,7 @@ _TRACKED_TABLES = (
     "dispatches",
     "agy_usage",
     "quota_snapshots",
+    "model_decisions",
     "test_runs",
     "test_failures",
     "findings",
@@ -50,6 +51,7 @@ _TABLE_PKS = {
     "dispatches": "dispatch_id",
     "agy_usage": "dispatch_id",
     "quota_snapshots": "snapshot_id",
+    "model_decisions": "decision_id",
     "test_runs": "test_run_id",
     "test_failures": "failure_id",
     "findings": "finding_id",
@@ -1852,6 +1854,7 @@ def _ingest_project_state(conn, path, stats, tracker=None, state_meta=None):
                 it_num = _safe_int_opt(d.get("iteration"))
                 iter_id = _ensure_iteration(conn, proj_id, it_num, quality="declared", tracker=tracker)
                 run_id = d.get("run_id") if isinstance(d.get("run_id"), str) and d["run_id"].strip() else None
+                decision_id = d.get("decision_id") if isinstance(d.get("decision_id"), str) and d["decision_id"].strip() else None
                 model_name = d.get("model") if isinstance(d.get("model"), str) else None
                 sel_reason = redact_text(d.get("selection_reason") or "")
                 risk_class = d.get("risk_class") if isinstance(d.get("risk_class"), str) else None
@@ -1915,12 +1918,13 @@ def _ingest_project_state(conn, path, stats, tracker=None, state_meta=None):
                                 commit_head = COALESCE(?, commit_head),
                                 declared_paths_json = COALESCE(?, declared_paths_json),
                                 risk_hints_json = COALESCE(?, risk_hints_json),
-                                plugin_version = COALESCE(?, plugin_version)
+                                plugin_version = COALESCE(?, plugin_version),
+                                decision_id = COALESCE(?, decision_id)
                             WHERE dispatch_id = ?
                             """,
                             (
                                 proj_id, iter_id, model_name, sel_reason, risk_class,
-                                commit_head, decl_paths_json, risk_hints_json, plugin_ver, dispatch_id,
+                                commit_head, decl_paths_json, risk_hints_json, plugin_ver, decision_id, dispatch_id,
                             ),
                         )
                         actual_model = drow["actual_model"]
@@ -1943,18 +1947,19 @@ def _ingest_project_state(conn, path, stats, tracker=None, state_meta=None):
                 conn.execute(
                     """
                     INSERT INTO activities (
-                        activity_id, project_id, iteration_id, phase, dispatch_id,
+                        activity_id, project_id, iteration_id, phase, dispatch_id, decision_id,
                         requested_model, actual_model, selection_reason,
                         task_category, declared_category, computed_risk, declared_risk, risk_hints_json,
                         dev_tokens, dev_tokens_quality,
                         guard_duration_s, guard_duration_quality,
                         plugin_version, brief_utc, verdict_utc,
                         recorded_utc, source_kind, quality
-                    ) VALUES (?, ?, ?, 'dispatch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'o4_dispatch', ?)
+                    ) VALUES (?, ?, ?, 'dispatch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'o4_dispatch', ?)
                     ON CONFLICT(activity_id) DO UPDATE SET
                         project_id = excluded.project_id,
                         iteration_id = COALESCE(excluded.iteration_id, activities.iteration_id),
                         dispatch_id = COALESCE(excluded.dispatch_id, activities.dispatch_id),
+                        decision_id = COALESCE(excluded.decision_id, activities.decision_id),
                         requested_model = COALESCE(excluded.requested_model, activities.requested_model),
                         actual_model = COALESCE(excluded.actual_model, activities.actual_model),
                         selection_reason = COALESCE(excluded.selection_reason, activities.selection_reason),
@@ -1988,6 +1993,7 @@ def _ingest_project_state(conn, path, stats, tracker=None, state_meta=None):
                         proj_id,
                         iter_id,
                         dispatch_id,
+                        decision_id,
                         model_name,
                         actual_model,
                         sel_reason,
@@ -3281,6 +3287,9 @@ def _reconcile_activities(conn, reg_projects, ev_meta_map, audit_verdicts, stats
                 q_qual = q_attr[2] if q_attr else "unavailable"
 
                 p_ver = d["plugin_version"] or proj_plugin_ver.get(pid)
+                dec_id = d["decision_id"] if ("decision_id" in d.keys() and d["decision_id"]) else (
+                    act_row["decision_id"] if (act_row is not None and "decision_id" in act_row.keys()) else None
+                )
                 rec_utc = start_utc or (act_row["recorded_utc"] if act_row else None)
                 overall_q = "measured" if (g_dur_q == "measured" or sup_q == "measured" or t_q == "measured") else (d["quality"] or "reported")
 
@@ -3289,7 +3298,7 @@ def _reconcile_activities(conn, reg_projects, ev_meta_map, audit_verdicts, stats
                 conn.execute(
                     """
                     INSERT INTO activities (
-                        activity_id, project_id, iteration_id, phase, dispatch_id,
+                        activity_id, project_id, iteration_id, phase, dispatch_id, decision_id,
                         requested_model, actual_model, selection_reason,
                         task_category, computed_category, declared_category,
                         computed_risk, declared_risk, risk_hints_json,
@@ -3305,12 +3314,13 @@ def _reconcile_activities(conn, reg_projects, ev_meta_map, audit_verdicts, stats
                         verified_outcome, verified_by_claude, brief_utc, verdict_utc,
                         recorded_utc, source_kind, quality
                     ) VALUES (
-                        ?, ?, ?, 'dispatch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reconciled', ?
+                        ?, ?, ?, 'dispatch', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reconciled', ?
                     )
                     ON CONFLICT(activity_id) DO UPDATE SET
                         project_id = COALESCE(excluded.project_id, activities.project_id),
                         iteration_id = COALESCE(excluded.iteration_id, activities.iteration_id),
                         dispatch_id = COALESCE(excluded.dispatch_id, activities.dispatch_id),
+                        decision_id = COALESCE(excluded.decision_id, activities.decision_id),
                         requested_model = COALESCE(excluded.requested_model, activities.requested_model),
                         actual_model = COALESCE(excluded.actual_model, activities.actual_model),
                         selection_reason = COALESCE(excluded.selection_reason, activities.selection_reason),
@@ -3357,7 +3367,7 @@ def _reconcile_activities(conn, reg_projects, ev_meta_map, audit_verdicts, stats
                         quality = excluded.quality
                     """,
                     (
-                        act_id, pid, iid, did,
+                        act_id, pid, iid, did, dec_id,
                         d["requested_model"], d["actual_model"], d["selection_reason"],
                         cls["computed_category"], cls["computed_category"], cls["declared_category"],
                         cls["computed_risk"], cls["declared_risk"],
@@ -3376,6 +3386,111 @@ def _reconcile_activities(conn, reg_projects, ev_meta_map, audit_verdicts, stats
                         rec_utc, overall_q,
                     ),
                 )
+
+
+def _ingest_model_decisions_jsonl(conn, path, stats, tracker=None):
+    meta = _file_meta(path)
+    cur = _get_cursor(conn, meta["path_hash"])
+    start_offset = 0
+    malformed_total = 0
+
+    if cur is not None:
+        same_head = _head_prefix_matches(path, cur["head_sha256"], meta["file_size"])
+        if same_head and meta["file_size"] >= cur["byte_offset"]:
+            if (
+                meta["file_size"] == cur["file_size"]
+                and meta["mtime_ns"] == cur["mtime_ns"]
+                and cur["byte_offset"] == meta["file_size"]
+            ):
+                stats["files_skipped_unchanged"] += 1
+                return
+            start_offset = int(cur["byte_offset"])
+            malformed_total = int(cur["malformed_lines"])
+
+    stats["files_scanned"] += 1
+    offset = start_offset
+    saw_malformed_new = 0
+    records = []
+
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(start_offset)
+            while True:
+                raw_line = fh.readline()
+                if not raw_line:
+                    break
+                if not raw_line.endswith(b"\n"):
+                    break
+                offset += len(raw_line)
+                s = raw_line.decode("utf-8", errors="replace").strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                except ValueError:
+                    saw_malformed_new += 1
+                    continue
+                if not isinstance(obj, dict) or not isinstance(obj.get("decision_id"), str) or not obj["decision_id"].strip():
+                    saw_malformed_new += 1
+                    continue
+                records.append(obj)
+    except OSError as exc:
+        _record_ingest_error(conn, meta, "model_decisions_jsonl", "io_error", str(exc), stats)
+        return
+
+    malformed_total += saw_malformed_new
+    stats["malformed_lines"] += saw_malformed_new
+
+    with conn:
+        for obj in records:
+            did = obj["decision_id"].strip()
+            utc = _to_iso_utc(obj.get("utc")) or _utc_now_iso()
+            policy_ver = str(obj.get("policy_version") or "ladder-v1:unknown")[:64]
+            complexity = str(obj.get("complexity") or "")[:32] or None
+            failures = _safe_int(obj.get("failures"), 0)
+            category = str(obj.get("category") or "")[:64] or None
+            learned_from = str(obj.get("learned_from") or "")[:128] or None
+            start_index = _safe_int_opt(obj.get("start_index"))
+            sel_model = str(obj.get("selected_model") or "")[:128] or None
+            sel_pool = str(obj.get("selected_pool") or "")[:128] or None
+            sel_reason = redact_text(str(obj.get("selection_reason") or "")) or None
+            outcome = str(obj.get("outcome") or "")[:64] or None
+            resume_utc = _to_iso_utc(obj.get("resume_after_utc"))
+            cands_json = json.dumps(obj.get("candidates") if isinstance(obj.get("candidates"), list) else [], separators=(",", ":"))
+            qsnap_json = json.dumps(obj.get("quota_snapshot") if isinstance(obj.get("quota_snapshot"), dict) else {}, separators=(",", ":"))
+            if tracker is not None:
+                tracker.snapshot(conn, "model_decisions", did)
+            conn.execute(
+                """
+                INSERT INTO model_decisions (
+                    decision_id, utc, policy_version, complexity, failures, category,
+                    learned_from, start_index, selected_model, selected_pool, selection_reason,
+                    outcome, resume_after_utc, candidates_json, quota_snapshot_json, quality
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'measured')
+                ON CONFLICT(decision_id) DO UPDATE SET
+                    utc = excluded.utc,
+                    policy_version = excluded.policy_version,
+                    complexity = excluded.complexity,
+                    failures = excluded.failures,
+                    category = excluded.category,
+                    learned_from = excluded.learned_from,
+                    start_index = excluded.start_index,
+                    selected_model = excluded.selected_model,
+                    selected_pool = excluded.selected_pool,
+                    selection_reason = excluded.selection_reason,
+                    outcome = excluded.outcome,
+                    resume_after_utc = excluded.resume_after_utc,
+                    candidates_json = excluded.candidates_json,
+                    quota_snapshot_json = excluded.quota_snapshot_json
+                """,
+                (
+                    did, utc, policy_ver, complexity, failures, category,
+                    learned_from, start_index, sel_model, sel_pool, sel_reason,
+                    outcome, resume_utc, cands_json, qsnap_json,
+                ),
+            )
+        meta["head_sha256"] = _prefix_head_token(path, offset)
+        _upsert_cursor(conn, meta, "model_decisions_jsonl", offset, malformed_lines=malformed_total)
 
 
 def _discover_transcript_files(transcript_roots):
@@ -3462,11 +3577,14 @@ def ingest_all(
                     for sp in sorted(glob.glob(os.path.join(sdir, "*.json"))):
                         _ingest_quota_file(conn, sp, stats, tracker=tracker)
 
-        # (f) model-stats.json and project state.json (usage_snapshots + O4 dispatches)
+        # (f) model-stats.json, model-decisions.jsonl, and project state.json (usage_snapshots + O4 dispatches)
         if data_dir:
             mpath = os.path.join(data_dir, "model-stats.json")
             if os.path.isfile(mpath):
                 _ingest_model_stats(conn, mpath, stats, tracker=tracker)
+            mdpath = os.path.join(data_dir, "model-decisions.jsonl")
+            if os.path.isfile(mdpath):
+                _ingest_model_decisions_jsonl(conn, mdpath, stats, tracker=tracker)
 
         state_meta = {}
         for sp in _collect_state_files(data_dir, reg_projects):

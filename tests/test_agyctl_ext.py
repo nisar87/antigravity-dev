@@ -177,12 +177,88 @@ class SimulatedSetupTests(unittest.TestCase):
     def test_models_tiers_and_xhigh(self):
         rc, d, so, _ = H.run_ctl_inproc(["models", "--tier", "simple"], self.env)
         self.assertEqual(d["picked"], "gemini-4-hydrogen-low")
+        # Default ladder includes claude-opus-5-5-high and gemini-4-carbon-high (not hydrogen-high) and excludes xhigh
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--tier", "complex"], self.env)
+        self.assertEqual(d["picked"], "claude-opus-5-5-high")
+        self.assertIn("gemini-4-carbon-high", d["candidates"])
+        self.assertNotIn("gemini-4-hydrogen-high", d["candidates"])
+        self.assertNotIn("gemini-4-hydrogen-xhigh", d["candidates"])
+        # Adding hydrogen-high to extra_allowed_models makes it eligible and preferred by hydrogen ordering
+        rc_c, _, so_c, _ = H.run_ctl_inproc(["config", "set", "extra_allowed_models", "gemini-4-hydrogen-high"], self.env)
+        self.assertEqual(rc_c, 0, so_c)
         rc, d, so, _ = H.run_ctl_inproc(["models", "--tier", "complex"], self.env)
         self.assertEqual(d["picked"], "gemini-4-hydrogen-high")
-        self.assertNotIn("gemini-4-hydrogen-xhigh", d["candidates"])
+        # xhigh requires allow_xhigh and membership in the shared allowed set
+        rc_ax, _, so_ax, _ = H.run_ctl_inproc(["config", "set", "allow_xhigh", "true"], self.env)
+        self.assertEqual(rc_ax, 0, so_ax)
+        rc_ex, _, so_ex, _ = H.run_ctl_inproc(
+            ["config", "set", "extra_allowed_models", '["gemini-4-hydrogen-high","gemini-4-hydrogen-xhigh"]'],
+            self.env,
+        )
+        self.assertEqual(rc_ex, 0, so_ex)
         rc, d, so, _ = H.run_ctl_inproc(["models", "--tier", "complex", "--allow-xhigh"], self.env)
         self.assertIn("gemini-4-hydrogen-xhigh", d["candidates"])
         self.assertEqual(d["picked"], "gemini-4-hydrogen-high")
+
+    def test_d5_rank_models_shared_allowed_set_and_pools(self):
+        # 1. No silent Gemini-only filter: blocking Gemini Models falls back to eligible Claude models in ladder
+        qp = os.path.join(self.data, "quota.json")
+        with open(qp, "w", encoding="utf-8") as fh:
+            json.dump({
+                "pools": {
+                    "Gemini Models": {
+                        "blocked": True,
+                        "reset_utc": "2099-01-01T00:00:00Z",
+                    }
+                },
+                "history": [],
+            }, fh)
+        rc, d, so, _ = H.run_ctl_inproc(["models", "--tier", "complex"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["picked"], "claude-opus-5-5-high")
+
+        # 2. AGYCTL_ALLOW_POOLS restricts pools explicitly
+        rc, d, so, _ = H.run_ctl_inproc(
+            ["models", "--tier", "complex"], dict(self.env, AGYCTL_ALLOW_POOLS="Gemini Models")
+        )
+        self.assertEqual(rc, 6, so)
+        self.assertIsNone(d["picked"])
+        os.unlink(qp)
+
+        rc, d, so, _ = H.run_ctl_inproc(
+            ["models", "--tier", "complex"], dict(self.env, AGYCTL_ALLOW_POOLS="Claude and GPT models")
+        )
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["picked"], "claude-opus-5-5-high")
+        self.assertTrue(all(m.startswith("claude-") for m in d["candidates"]))
+
+        # 3. AGY_MCP_MODEL makes hydrogen-high eligible and hydrogen preference puts it first
+        rc, d, so, _ = H.run_ctl_inproc(
+            ["models", "--tier", "complex"], dict(self.env, AGY_MCP_MODEL="gemini-4-hydrogen-high")
+        )
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["picked"], "gemini-4-hydrogen-high")
+        self.assertIn("gemini-4-carbon-high", d["candidates"])
+        self.assertIn("claude-opus-5-5-high", d["candidates"])
+
+        # 4. Explicit allowed_models restricts rank_models even when AGY_MCP_MODEL is set
+        rc_al, _, so_al, _ = H.run_ctl_inproc(
+            ["config", "set", "allowed_models", '["gemini-4-carbon-high"]'], self.env
+        )
+        self.assertEqual(rc_al, 0, so_al)
+        rc, d, so, _ = H.run_ctl_inproc(
+            ["models", "--tier", "complex"], dict(self.env, AGY_MCP_MODEL="gemini-4-hydrogen-high")
+        )
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["candidates"], ["gemini-4-carbon-high"])
+
+        # 5. Direct rank_models unit test: hydrogen preference + shared allowed set + AGYCTL_ALLOW_POOLS
+        ids = ["claude-opus-5-5-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"]
+        ranked = H.agyctl.rank_models(
+            ids, "complex", False, set(),
+            allowed_models=["claude-opus-5-5-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"],
+        )
+        self.assertEqual(ranked, ["gemini-4-hydrogen-high", "claude-opus-5-5-high", "gemini-4-carbon-high"])
 
     def test_quota_record_from_stderr_file(self):
         p = os.path.join(self.data, "err.txt")
@@ -526,6 +602,70 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         rc, d, so, _ = H.run_ctl_inproc(["config", "get", "allow_xhigh"], self.env)
         self.assertTrue(d["value"])
 
+    def test_d4_extra_allowed_models_and_config_validation(self):
+        # Default: extra_allowed_models empty; effective_allowed_models excludes hydrogen-high and xhigh
+        rc, d, so, _ = H.run_ctl_inproc(["config", "get", "extra_allowed_models"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["value"], [])
+        rc, d, so, _ = H.run_ctl_inproc(["config", "get", "effective_allowed_models"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertNotIn("gemini-4-hydrogen-high", d["value"])
+        self.assertFalse(any(m.endswith("-xhigh") for m in d["value"]))
+
+        # Unknown model id refused against `agy models`
+        rc, d, so, _ = H.run_ctl_inproc(["config", "set", "extra_allowed_models", "unknown-fake-model"], self.env)
+        self.assertEqual(rc, 2, so)
+        self.assertIn("unknown-fake-model", d.get("refused", {}))
+
+        # xhigh refused when allow_xhigh=false
+        rc, d, so, _ = H.run_ctl_inproc(["config", "set", "extra_allowed_models", "gemini-4-hydrogen-xhigh"], self.env)
+        self.assertEqual(rc, 2, so)
+        self.assertIn("gemini-4-hydrogen-xhigh", d.get("refused", {}))
+
+        # invalid-models.json refused
+        inv_path = os.path.join(self.data, "invalid-models.json")
+        with open(inv_path, "w", encoding="utf-8") as fh:
+            json.dump(["gemini-4-hydrogen-high"], fh)
+        try:
+            rc, d, so, _ = H.run_ctl_inproc(["config", "set", "extra_allowed_models", "gemini-4-hydrogen-high"], self.env)
+            self.assertEqual(rc, 2, so)
+            self.assertIn("gemini-4-hydrogen-high", d.get("refused", {}))
+        finally:
+            os.unlink(inv_path)
+
+        # Offline validation: unavailable agy models refused unless --offline-ok
+        offline_env = dict(self.env, AGYCTL_AGY=os.path.join(self.data, "missing-agy.exe"))
+        rc, d, so, _ = H.run_ctl_inproc(["config", "set", "extra_allowed_models", "gemini-4-hydrogen-high"], offline_env)
+        self.assertEqual(rc, 2, so)
+        self.assertIn("--offline-ok", d.get("error", ""))
+        rc, d, so, _ = H.run_ctl_inproc(
+            ["config", "set", "extra_allowed_models", "gemini-4-hydrogen-high", "--offline-ok"], offline_env
+        )
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["value"], ["gemini-4-hydrogen-high"])
+
+        # Valid online set & get
+        rc, d, so, _ = H.run_ctl_inproc(["config", "set", "extra_allowed_models", "gemini-4-hydrogen-high"], self.env)
+        self.assertEqual(rc, 0, so)
+        rc, d, so, _ = H.run_ctl_inproc(["config", "get", "extra_allowed_models"], self.env)
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["value"], ["gemini-4-hydrogen-high"])
+        rc, d, so, _ = H.run_ctl_inproc(["config", "get", "effective_allowed_models"], self.env)
+        self.assertIn("gemini-4-hydrogen-high", d["value"])
+
+        # Explicit allowed_models restriction wins over ladder, AGY_MCP_MODEL, and extra_allowed_models
+        rc, d, so, _ = H.run_ctl_inproc(
+            ["config", "set", "allowed_models", '["gemini-4-hydrogen-low"]'],
+            dict(self.env, AGY_MCP_MODEL="gemini-4-hydrogen-high"),
+        )
+        self.assertEqual(rc, 0, so)
+        rc, d, so, _ = H.run_ctl_inproc(
+            ["config", "get", "effective_allowed_models"],
+            dict(self.env, AGY_MCP_MODEL="gemini-4-hydrogen-high"),
+        )
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["value"], ["gemini-4-hydrogen-low"])
+
     def test_quota_gate_unknown_below_reserve_and_limit_hit(self):
         # 1. Unknown: malformed output -> block
         env = self._scn_env({"usage": "malformed"})
@@ -782,6 +922,149 @@ class SimulatedQuotaAndModelTests(unittest.TestCase):
         # Failure escalation still applies on top of learned start
         rc, s, so, _ = H.run_ctl_inproc(["models", "--select", "--category", "bugfix", "--complexity", "normal", "--failures", "1"], env_ok)
         self.assertEqual(s["model"], "gemini-4-hydrogen-medium")
+
+    def test_d2_golden_models_select_matrix(self):
+        # Golden matrix: simple/normal/complex x failures 0..3 x quota states (normal, gemini below reserve, unknown)
+        expected = {
+            "normal": {
+                "simple": ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-carbon-medium", "gemini-4-neon-medium"],
+                "normal": ["gemini-4-hydrogen-medium", "gemini-4-carbon-medium", "gemini-4-neon-medium", "claude-sonnet-5-5-medium"],
+                "complex": ["gemini-4-carbon-medium", "gemini-4-neon-medium", "claude-sonnet-5-5-medium", "gemini-4-carbon-high"],
+            },
+            "gemini_below_reserve": {
+                "simple": ["claude-sonnet-5-5-medium", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-medium"],
+                "normal": ["claude-sonnet-5-5-medium", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-medium"],
+                "complex": ["claude-sonnet-5-5-medium", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-medium", "claude-opus-5-5-medium"],
+            },
+        }
+        def _scn_file(name, scenario):
+            p = os.path.join(self.data, f"scn_{name}.json")
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump(scenario, fh)
+            return dict(self.env, MOCK_AGY_SCENARIO=p)
+
+        scn_normal = _scn_file("normal", {"usage": {"groups": {
+            "Gemini Models": {"weekly": 0.90, "5h": 0.90},
+            "Claude and GPT models": {"weekly": 0.90, "5h": 0.90},
+        }}})
+        scn_low_gem = _scn_file("low_gem", {"usage": {"groups": {
+            "Gemini Models": {"weekly": 0.90, "5h": 0.10, "5h_reset": "2026-12-12T10:00:00Z"},
+            "Claude and GPT models": {"weekly": 0.90, "5h": 0.90},
+        }}})
+        scn_unknown = _scn_file("unknown", {"usage": "malformed"})
+
+        for qlabel, qenv, exp_map in (
+            ("normal", scn_normal, expected["normal"]),
+            ("gemini_below_reserve", scn_low_gem, expected["gemini_below_reserve"]),
+        ):
+            for comp in ("simple", "normal", "complex"):
+                for fail in range(4):
+                    rc, d, so, _ = H.run_ctl_inproc(
+                        ["models", "--select", "--category", "feature", "--complexity", comp, "--failures", str(fail)],
+                        qenv,
+                    )
+                    self.assertEqual(rc, 0, (qlabel, comp, fail, so))
+                    self.assertEqual(d["model"], exp_map[comp][fail], (qlabel, comp, fail, d))
+
+        for comp in ("simple", "normal", "complex"):
+            for fail in range(4):
+                rc, d, so, _ = H.run_ctl_inproc(
+                    ["models", "--select", "--category", "feature", "--complexity", comp, "--failures", str(fail)],
+                    scn_unknown,
+                )
+                self.assertEqual(rc, 8, (comp, fail, so))
+                self.assertTrue(d["blocked"])
+                self.assertEqual(d["reason"], "all_candidates_blocked")
+
+    def test_d2_decision_record_persistence_cap_and_link(self):
+        # Include an xhigh model and a missing model in a custom ladder + mark one invalid + hit limit on Gemini
+        ladder = [
+            "gemini-4-hydrogen-low",
+            "gemini-4-hydrogen-medium",
+            "missing-model-1",
+            "gemini-4-carbon-medium",
+            "gemini-4-neon-xhigh",
+            "claude-sonnet-5-5-medium",
+            "gemini-4-carbon-high",
+            "claude-opus-5-5-medium",
+        ]
+        rc_c, _, so_c, _ = H.run_ctl_inproc(["config", "set", "ladder", json.dumps(ladder)], self.env)
+        self.assertEqual(rc_c, 0, so_c)
+        with open(os.path.join(self.data, "invalid-models.json"), "w", encoding="utf-8") as fh:
+            json.dump(["gemini-4-carbon-medium"], fh)
+        with open(os.path.join(self.data, "quota.json"), "w", encoding="utf-8") as fh:
+            json.dump({"pools": {"Gemini Models": {"blocked": True, "reset_utc": "2099-01-01T00:00:00Z"}}, "history": []}, fh)
+
+        env = self._scn_env({"usage": {"groups": {
+            "Gemini Models": {"weekly": 0.90, "5h": 0.90},
+            "Claude and GPT models": {"weekly": 0.85, "5h": 0.80},
+        }}})
+        rc, d, so, _ = H.run_ctl_inproc(
+            ["models", "--select", "--category", "bugfix", "--complexity", "normal", "--failures", "0"], env
+        )
+        self.assertEqual(rc, 0, so)
+        self.assertEqual(d["model"], "claude-sonnet-5-5-medium")
+        dec = d["decision"]
+        self.assertEqual(d["decision_id"], dec["decision_id"])
+        expected_pv = "ladder-v1:" + hashlib.sha256(json.dumps(ladder, separators=(",", ":")).encode("utf-8")).hexdigest()[:12]
+        self.assertEqual(d["policy_version"], expected_pv)
+        self.assertEqual(dec["policy_version"], expected_pv)
+        self.assertEqual(dec["complexity"], "normal")
+        self.assertEqual(dec["failures"], 0)
+        self.assertEqual(dec["category"], "bugfix")
+        self.assertEqual(dec["start_index"], 1)
+        self.assertIn("Gemini Models", dec["quota_snapshot"])
+        self.assertIn("Claude and GPT models", dec["quota_snapshot"])
+        self.assertTrue(dec["quota_snapshot"]["Gemini Models"]["limit_hit"])
+
+        by_model = {c["model"]: c for c in dec["candidates"]}
+        self.assertEqual(len(dec["candidates"]), len(ladder))
+        self.assertEqual((by_model["gemini-4-hydrogen-low"]["status"], by_model["gemini-4-hydrogen-low"]["reason"]), ("filtered", "before_start_index"))
+        self.assertEqual((by_model["gemini-4-hydrogen-medium"]["status"], by_model["gemini-4-hydrogen-medium"]["reason"]), ("rejected", "limit_hit"))
+        self.assertEqual((by_model["missing-model-1"]["status"], by_model["missing-model-1"]["reason"]), ("filtered", "not_in_agy_models"))
+        self.assertEqual((by_model["gemini-4-carbon-medium"]["status"], by_model["gemini-4-carbon-medium"]["reason"]), ("filtered", "invalid_model"))
+        self.assertEqual((by_model["gemini-4-neon-xhigh"]["status"], by_model["gemini-4-neon-xhigh"]["reason"]), ("filtered", "filtered_xhigh"))
+        self.assertEqual((by_model["gemini-4-carbon-high"]["status"], by_model["gemini-4-carbon-high"]["reason"]), ("filtered", "filtered_high_tier"))
+        self.assertEqual(by_model["claude-sonnet-5-5-medium"]["status"], "selected")
+        self.assertEqual(by_model["claude-opus-5-5-medium"]["status"], "not_reached")
+
+        # Persisted in model-decisions.jsonl
+        jpath = os.path.join(self.data, "model-decisions.jsonl")
+        self.assertTrue(os.path.isfile(jpath))
+        with open(jpath, encoding="utf-8") as fh:
+            lines = [json.loads(ln) for ln in fh if ln.strip()]
+        self.assertEqual(lines[-1]["decision_id"], d["decision_id"])
+
+        # record-dispatch --decision-id links decision, absent -> manual
+        H.run_ctl_inproc(["init-project", self.proj], env)
+        H.run_ctl_inproc(["lock", "acquire", self.proj], env)
+        rc1, rd1, so1, _ = H.run_ctl_inproc(
+            ["record-dispatch", self.proj, "--iteration", "1", "--run-id", "r-dec-1",
+             "--model", d["model"], "--reason", d["reason"], "--decision-id", d["decision_id"]],
+            env,
+        )
+        self.assertEqual(rc1, 0, so1)
+        self.assertEqual(rd1["dispatch"]["decision_id"], d["decision_id"])
+        self.assertEqual(rd1["dispatch"]["selection_mode"], "select")
+
+        rc2, rd2, so2, _ = H.run_ctl_inproc(
+            ["record-dispatch", self.proj, "--iteration", "2", "--run-id", "r-man-2",
+             "--model", "gemini-4-hydrogen-medium", "--reason", "manual pick"],
+            env,
+        )
+        self.assertEqual(rc2, 0, so2)
+        self.assertIsNone(rd2["dispatch"]["decision_id"])
+        self.assertEqual(rd2["dispatch"]["selection_mode"], "manual")
+
+        # Size cap helper test: keep file bounded under max_bytes
+        cap_path = os.path.join(self.data, "capped.jsonl")
+        for idx in range(10):
+            H.agyctl.append_jsonl_capped(cap_path, {"idx": idx, "pad": "x" * 120}, max_bytes=450)
+        self.assertLessEqual(os.path.getsize(cap_path), 450)
+        with open(cap_path, encoding="utf-8") as fh:
+            kept = [json.loads(ln)["idx"] for ln in fh if ln.strip()]
+        self.assertEqual(kept[-1], 9)
+        self.assertLess(len(kept), 10)
 
     def test_ensure_marketplace_and_add_dependency(self):
         with open(self.settings, "w", encoding="utf-8") as fh:

@@ -485,6 +485,9 @@ def compute_activity_full_cycle(act_row):
         "model": act_row.get("actual_model") or act_row.get("requested_model") or "unknown",
         "requested_model": act_row.get("requested_model"),
         "actual_model": act_row.get("actual_model"),
+        "decision_id": act_row.get("decision_id"),
+        "selection_decision": act_row.get("selection_decision"),
+        "selection_decision_note": None if act_row.get("selection_decision") else "No selection decision recorded (manual choice)",
         "language": act_row.get("language") or "unavailable",
         "language_quality": act_row.get("language_quality") or "unavailable",
         "category": act_row.get("computed_category") or act_row.get("task_category") or "general",
@@ -528,11 +531,64 @@ def compute_activity_full_cycle(act_row):
     }
 
 
+def _decode_decision_row(r, prefix=""):
+    did_key = f"{prefix}decision_id"
+    if did_key not in r.keys() or not r[did_key]:
+        return None
+    try:
+        cands = json.loads(r[f"{prefix}candidates_json"] or "[]")
+    except ValueError:
+        cands = []
+    try:
+        qsnap = json.loads(r[f"{prefix}quota_snapshot_json"] or "{}")
+    except ValueError:
+        qsnap = {}
+    return {
+        "decision_id": r[did_key],
+        "utc": r[f"{prefix}utc"],
+        "policy_version": r[f"{prefix}policy_version"],
+        "complexity": r[f"{prefix}complexity"],
+        "failures": r[f"{prefix}failures"],
+        "category": r[f"{prefix}category"],
+        "learned_from": r[f"{prefix}learned_from"],
+        "start_index": r[f"{prefix}start_index"],
+        "selected_model": r[f"{prefix}selected_model"],
+        "selected_pool": r[f"{prefix}selected_pool"],
+        "selection_reason": r[f"{prefix}selection_reason"],
+        "outcome": r[f"{prefix}outcome"],
+        "resume_after_utc": r[f"{prefix}resume_after_utc"],
+        "candidates": cands,
+        "quota_snapshot": qsnap,
+    }
+
+
 def fetch_enriched_activities(conn, project_id=None):
-    """Fetch activities joined with dispatch flags and project display names."""
+    """Fetch activities joined with dispatch flags, selection decisions, and project display names."""
     disp_names = project_display_map(conn)
     where = "WHERE a.project_id = ?" if project_id is not None else ""
     params = (project_id,) if project_id is not None else ()
+    has_md = (
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_decisions'").fetchone()
+        is not None
+    )
+    a_cols = {r[1] for r in conn.execute("PRAGMA table_info(activities)").fetchall()}
+    d_cols = {r[1] for r in conn.execute("PRAGMA table_info(dispatches)").fetchall()}
+    if has_md and "decision_id" in a_cols:
+        dec_expr = "COALESCE(a.decision_id, d.decision_id)" if "decision_id" in d_cols else "a.decision_id"
+        md_select = (
+            f", {dec_expr} AS eff_decision_id, "
+            "md.decision_id AS md_decision_id, md.utc AS md_utc, md.policy_version AS md_policy_version, "
+            "md.complexity AS md_complexity, md.failures AS md_failures, md.category AS md_category, "
+            "md.learned_from AS md_learned_from, md.start_index AS md_start_index, "
+            "md.selected_model AS md_selected_model, md.selected_pool AS md_selected_pool, "
+            "md.selection_reason AS md_selection_reason, md.outcome AS md_outcome, "
+            "md.resume_after_utc AS md_resume_after_utc, md.candidates_json AS md_candidates_json, "
+            "md.quota_snapshot_json AS md_quota_snapshot_json"
+        )
+        md_join = f"LEFT JOIN model_decisions md ON md.decision_id = {dec_expr}"
+    else:
+        md_select = ""
+        md_join = ""
     rows = conn.execute(
         f"""
         SELECT a.*,
@@ -541,9 +597,11 @@ def fetch_enriched_activities(conn, project_id=None):
                COALESCE(d.dispatch_kind, 'dispatch') AS dispatch_kind,
                p.name AS raw_project_name,
                p.primary_language AS project_primary_language
+               {md_select}
         FROM activities a
         LEFT JOIN dispatches d ON d.dispatch_id = a.dispatch_id
         LEFT JOIN projects p ON p.project_id = a.project_id
+        {md_join}
         {where}
         ORDER BY COALESCE(a.recorded_utc, '') DESC, a.activity_id
         """,
@@ -552,6 +610,12 @@ def fetch_enriched_activities(conn, project_id=None):
     out = []
     for r in rows:
         item = dict(r)
+        if "eff_decision_id" in item:
+            item["decision_id"] = item.pop("eff_decision_id")
+        item["selection_decision"] = _decode_decision_row(r, prefix="md_")
+        for k in list(item.keys()):
+            if k.startswith("md_"):
+                item.pop(k, None)
         if item.get("dispatch_id") and item.get("dispatch_kind") == "utility":
             continue
         pid = item.get("project_id")
@@ -851,6 +915,37 @@ def build_models_analytics_payload(conn, project_id=None, policy_path=None):
     advice_doc = compute_model_advice(conn, policy_path=policy_path, project_id=project_id)
     policy = load_model_policy(policy_path=policy_path)
     is_approved, approval_note = _policy_approval_note(policy)
+    decisions = []
+    has_md = (
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_decisions'").fetchone()
+        is not None
+    )
+    if has_md:
+        if project_id is not None:
+            md_rows = conn.execute(
+                """
+                SELECT md.* FROM model_decisions md
+                WHERE EXISTS (
+                    SELECT 1 FROM activities a
+                    WHERE a.decision_id = md.decision_id AND a.project_id = ?
+                )
+                OR EXISTS (
+                    SELECT 1 FROM dispatches d
+                    WHERE d.decision_id = md.decision_id AND d.project_id = ?
+                )
+                ORDER BY md.utc DESC, md.decision_id DESC
+                LIMIT 100
+                """,
+                (project_id, project_id),
+            ).fetchall()
+        else:
+            md_rows = conn.execute(
+                "SELECT * FROM model_decisions ORDER BY utc DESC, decision_id DESC LIMIT 100"
+            ).fetchall()
+        for r in md_rows:
+            dec = _decode_decision_row(r, prefix="")
+            if dec is not None:
+                decisions.append(dec)
     return {
         "ok": True,
         "project_id": project_id,
@@ -868,6 +963,7 @@ def build_models_analytics_payload(conn, project_id=None, policy_path=None):
         "comparisons": comparisons,
         "full_cycle_tasks": cycles[:200],
         "advice": advice_doc["advice"],
+        "model_decisions": decisions,
         "suggestions_only": True,
     }
 

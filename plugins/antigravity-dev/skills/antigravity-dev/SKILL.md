@@ -19,7 +19,7 @@ Use the Bash tool (not PowerShell) and run each CTL or git command on its own: n
 
 - You never edit, create or delete files in the target project: no Edit/Write, no shell redirection, no `git diff --output`, no git write commands. Workflow records change only through CTL (`state`, `finding`, `log`, `verify`, `brief`, `record-dispatch`).
 - Antigravity (`dispatch_agy`) is the only developer. Never use other delegation tools.
-- Never pass `force=True` to dispatch_agy; never change billing or subscriptions. Model selection and escalation follow `CTL models --select` only (never pick `-xhigh` unless the user asks); pass `model=<picked>` explicitly on every `dispatch_agy` call.
+- Never pass `force=True` to dispatch_agy; never change billing or subscriptions. Model selection and escalation follow `CTL models --select` only (never pick `-xhigh` unless the user asks); pass `model=<picked>` explicitly on every `dispatch_agy` call and pass `--decision-id <decision_id>` from `CTL models --select` into `CTL record-dispatch`.
 - Routine checks (budget, quota, preflight-all, wait-run, audit-pack, progress, summary) run via `CTL` commands, not reasoning. Token accounting: `total = input + output`; keep `thinking` separate (never add thinking to output or total).
 - Reuse rule: read `docs/DECISIONS.md` (if present) and `CTL summary <dir>` first; never re-derive verified decisions.
 - Never schedule, loop unattended, or start background or cron work. Work only inside the iteration budget the user approved in this session.
