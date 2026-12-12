@@ -2175,6 +2175,313 @@ class SimulatedTelemetryIngestAndReportTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_aud_q_01_baseline_usage_snapshots_and_replenished_during_dispatch(self):
+        # Redacted fixture from baseline usage_snapshots it1/it2 (numbers and UTC times only)
+        proj_q = os.path.join(self.root, "proj-aud-q01")
+        os.makedirs(os.path.join(proj_q, ".agent-runs", "antigravity-dev"), exist_ok=True)
+        with open(os.path.join(proj_q, ".agent-runs", "antigravity-dev", "state.json"), "w", encoding="utf-8") as fh:
+            json.dump({
+                "schema": 1,
+                "project": proj_q,
+                "iteration": 2,
+                "usage_snapshots": {
+                    "1": {
+                        "before": {
+                            "utc": "2026-12-10T22:59:46Z",
+                            "status": "known",
+                            "pools": {
+                                "Gemini Models": {
+                                    "weekly": 0.8056284189224243,
+                                    "5h": 0.7579400539398193,
+                                },
+                                "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
+                            },
+                        },
+                        "after": {
+                            "utc": "2026-12-10T23:21:44Z",
+                            "status": "known",
+                            "pools": {
+                                "Gemini Models": {
+                                    "weekly": 0.7988511323928833,
+                                    "5h": 0.7472469210624695,
+                                },
+                                "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
+                            },
+                        },
+                    },
+                    "2": {
+                        "before": {
+                            "utc": "2026-12-10T23:43:45Z",
+                            "status": "known",
+                            "pools": {
+                                "Gemini Models": {
+                                    "weekly": 0.803047239780426,
+                                    "5h": 0.7476155161857605,
+                                },
+                                "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
+                            },
+                        },
+                        "after": {
+                            "utc": "2026-12-10T23:45:56Z",
+                            "status": "known",
+                            "pools": {
+                                "Gemini Models": {
+                                    "weekly": 0.797998309135437,
+                                    "5h": 0.7438356280326843,
+                                },
+                                "Claude and GPT models": {"weekly": 1.0, "5h": 1.0},
+                            },
+                        },
+                    },
+                },
+            }, fh)
+
+        with open(os.path.join(self.data_dir, "projects.json"), "w", encoding="utf-8") as fh:
+            json.dump({"schema": 1, "projects": [{"path": proj_q}]}, fh)
+
+        tel_ingest.ingest_all(
+            self.db_path, data_dir=self.data_dir,
+            transcript_roots=[self.transcript_root],
+            runs_dir=self.runs_dir, guard_runs_dir=self.guard_dir,
+        )
+
+        out_dir = os.path.join(self.root, "rep-aud-q01")
+        rc, _, so, se = self._run_telemetry_cli([
+            "report", "--period", "all", "--project", "all",
+            "--format", "json", "--out", out_dir, "--now", "2026-12-11T00:00:00Z",
+        ])
+        self.assertEqual(rc, 0, (so, se))
+        with open(os.path.join(out_dir, "report.json"), "r", encoding="utf-8") as fh:
+            rep = json.load(fh)
+
+        qc = [q for q in rep["totals"]["quota_consumption"] if q["pool"] == "Gemini Models"]
+        self.assertEqual(len(qc), 3)
+        self.assertEqual([q["transition_kind"] for q in qc], ["dispatch_pair", "between_pairs", "dispatch_pair"])
+        self.assertEqual(qc[1]["weekly_status"], "replenished")
+        self.assertIsNone(qc[1]["weekly_consumed"])
+        self.assertAlmostEqual(qc[1]["weekly_replenished"], 0.004196, places=6)
+
+        gem_tot = next(t for t in rep["totals"]["quota_consumption_totals"] if t["pool"] == "Gemini Models")
+        self.assertAlmostEqual(gem_tot["weekly_consumed_total"], 0.01183, delta=1e-5)
+        self.assertEqual(round(gem_tot["weekly_consumed_total"] * 100.0, 2), 1.18)
+        self.assertAlmostEqual(gem_tot["weekly_replenished_total"], 0.004196, places=6)
+        self.assertAlmostEqual(gem_tot["weekly_net_change"], 0.007630, places=6)
+        self.assertAlmostEqual(gem_tot["h5_consumed_total"], 0.014473, places=6)
+        self.assertEqual(round(gem_tot["h5_consumed_total"] * 100.0, 2), 1.45)
+        self.assertAlmostEqual(gem_tot["h5_replenished_total"], 0.000369, places=6)
+        self.assertAlmostEqual(gem_tot["h5_net_change"], 0.014104, places=6)
+        self.assertFalse(gem_tot["flagged"])
+        self.assertIn("may include other usage", gem_tot["caveat"])
+
+        # Verify Markdown and HTML report labels
+        for fmt, fname in (("md", "report.md"), ("html", "report.html")):
+            fdir = os.path.join(self.root, f"rep-aud-q01-{fmt}")
+            rc_f, _, so_f, se_f = self._run_telemetry_cli([
+                "report", "--period", "all", "--project", "all",
+                "--format", fmt, "--out", fdir, "--now", "2026-12-11T00:00:00Z",
+            ])
+            self.assertEqual(rc_f, 0, (so_f, se_f))
+            with open(os.path.join(fdir, fname), "r", encoding="utf-8") as fh:
+                txt = fh.read()
+            self.assertIn("may include other usage", txt)
+            self.assertIn("net change", txt)
+
+        # Verify exact 5-decimal DECISIONS.md values + negative per-dispatch delta (after > before)
+        db2 = os.path.join(self.root, "aud-q01-neg.db")
+        proj_q2 = os.path.join(self.root, "proj-aud-q01-neg")
+        os.makedirs(os.path.join(proj_q2, ".agent-runs", "antigravity-dev"), exist_ok=True)
+        with open(os.path.join(proj_q2, ".agent-runs", "antigravity-dev", "state.json"), "w", encoding="utf-8") as fh:
+            json.dump({
+                "schema": 1,
+                "project": proj_q2,
+                "iteration": 3,
+                "usage_snapshots": {
+                    "1": {
+                        "before": {"utc": "2026-12-10T22:00:00Z", "pools": {"Gemini Models": {"weekly": 0.80563, "5h": 0.75794}}},
+                        "after": {"utc": "2026-12-10T22:20:00Z", "pools": {"Gemini Models": {"weekly": 0.79885, "5h": 0.74725}}},
+                    },
+                    "2": {
+                        "before": {"utc": "2026-12-10T22:40:00Z", "pools": {"Gemini Models": {"weekly": 0.80303, "5h": 0.74762}}},
+                        "after": {"utc": "2026-12-10T22:50:00Z", "pools": {"Gemini Models": {"weekly": 0.79795, "5h": 0.74384}}},
+                    },
+                    "3": {
+                        "before": {"utc": "2026-12-10T23:00:00Z", "pools": {"Gemini Models": {"weekly": 0.79000, "5h": 0.74000}}},
+                        "after": {"utc": "2026-12-10T23:10:00Z", "pools": {"Gemini Models": {"weekly": 0.81000, "5h": 0.80000}}},
+                    },
+                },
+            }, fh)
+        tel_ingest.ingest_all(db2, projects=[proj_q2])
+        conn2 = tel_schema.connect(db2, auto_migrate=False)
+        try:
+            from telemetry import export as tel_export
+            rep2 = tel_export.build_period_report(conn2, db2, period="all")
+            qc2 = [q for q in rep2["totals"]["quota_consumption"] if q["pool"] == "Gemini Models"]
+            # Dispatch 3 had after > before -> replenished_during_dispatch, consumed=0.0, flagged=True
+            d3 = qc2[-1]
+            self.assertEqual(d3["transition_kind"], "dispatch_pair")
+            self.assertEqual(d3["weekly_status"], "replenished_during_dispatch")
+            self.assertEqual(d3["h5_status"], "replenished_during_dispatch")
+            self.assertEqual(d3["weekly_consumed"], 0.0)
+            self.assertEqual(d3["h5_consumed"], 0.0)
+            self.assertAlmostEqual(d3["weekly_replenished"], 0.02, places=6)
+            self.assertTrue(d3["flagged"])
+            self.assertEqual(d3["flag_reason"], "replenished_during_dispatch")
+
+            tot2 = next(t for t in rep2["totals"]["quota_consumption_totals"] if t["pool"] == "Gemini Models")
+            self.assertTrue(tot2["flagged"])
+            self.assertEqual(tot2["replenished_during_dispatch_count"], 1)
+            self.assertAlmostEqual(tot2["weekly_consumed_total"], 0.01186, places=5)
+
+            # Check 2-iteration rounded numbers without dispatch 3: net=0.00768 (0.768 pts), replenished=0.00418 (0.418 pts)
+            rep_it12 = tel_export.build_period_report(conn2, db2, period="all", now_utc="2026-12-10T22:55:00Z")
+            # Wait: period='all' has no upper bound; test compute_quota_consumption with end_dt
+            import datetime
+            trans12, snaps12 = tel_export.compute_quota_consumption(
+                conn2, {}, start_dt=None,
+                end_dt=datetime.datetime(2026, 12, 10, 22, 55, 0, tzinfo=datetime.timezone.utc),
+                return_snaps=True,
+            )
+            sum12 = tel_export.summarize_quota_consumption(trans12, snaps12)[0]
+            self.assertAlmostEqual(sum12["weekly_net_change"], 0.00768, places=6)
+            self.assertAlmostEqual(sum12["weekly_replenished_total"], 0.00418, places=6)
+        finally:
+            conn2.close()
+
+    def test_aud_t_01_voxstride_intermediate_vs_final_verified_and_developer_reported(self):
+        from telemetry import analytics as tel_analytics, export as tel_export
+
+        # 1. Fixture mirroring VoxStride sequence: last_test at 23:31:40Z (before it2 at 23:43:45Z), no later run in state.json
+        proj_vs = os.path.join(self.root, "proj-aud-t01-vs")
+        os.makedirs(os.path.join(proj_vs, ".agent-runs", "antigravity-dev"), exist_ok=True)
+        with open(os.path.join(proj_vs, ".agent-runs", "antigravity-dev", "state.json"), "w", encoding="utf-8") as fh:
+            json.dump({
+                "schema": 1,
+                "project": proj_vs,
+                "created_utc": "2026-12-10T22:57:01Z",
+                "updated_utc": "2026-12-10T23:51:36Z",
+                "iteration": 2,
+                "budget": 5,
+                "status": "done",
+                "requirements": {
+                    "R1": {"text": "req1", "status": "VERIFIED", "verified_utc": "2026-12-10T23:43:33Z", "verified_iteration": 1},
+                    "R3": {"text": "req3", "status": "VERIFIED", "verified_utc": "2026-12-10T23:51:25Z", "verified_iteration": 2},
+                },
+                "progress": {
+                    "checkpoints": [
+                        {"iteration": 0, "utc": "2026-12-10T22:57:01Z"},
+                        {"iteration": 1, "utc": "2026-12-10T23:43:20Z"},
+                        {"iteration": 2, "utc": "2026-12-10T23:51:27Z"},
+                    ]
+                },
+                "last_audit": {"utc": "2026-12-10T23:51:36Z", "iteration": 2, "summary": "verified it2"},
+                "last_test": {
+                    "command": "dotnet test",
+                    "exit_code": 1,
+                    "timed_out": False,
+                    "seconds": 476.3,
+                    "utc": "2026-12-10T23:31:40Z",
+                    "tail": [
+                        "Failed!  - Failed:    31, Passed:    42, Skipped:     3, Total:    76, Duration: 5 m 38 s - VoxStride.Tests.Windows.dll (net10.0)",
+                        "Failed!  - Failed:     3, Passed:  2460, Skipped:     0, Total:  2463, Duration: 6 m 13 s - VoxStride.Tests.dll (net10.0)",
+                    ],
+                },
+                "last_run": {"run_id": "20261211-044426-ba47", "utc": "2026-12-10T23:45:31Z", "iteration": 2},
+                "usage_snapshots": {
+                    "1": {
+                        "before": {"utc": "2026-12-10T22:59:46Z", "pools": {"Gemini Models": {"weekly": 0.8056, "5h": 0.7579}}},
+                        "after": {"utc": "2026-12-10T23:21:44Z", "pools": {"Gemini Models": {"weekly": 0.7988, "5h": 0.7472}}},
+                    },
+                    "2": {
+                        "before": {"utc": "2026-12-10T23:43:45Z", "pools": {"Gemini Models": {"weekly": 0.8030, "5h": 0.7476}}},
+                        "after": {"utc": "2026-12-10T23:45:56Z", "pools": {"Gemini Models": {"weekly": 0.7979, "5h": 0.7438}}},
+                    },
+                },
+            }, fh)
+
+        # Also include a developer report for iteration 1 (developer_reported)
+        with open(os.path.join(proj_vs, ".agent-runs", "antigravity-dev", "iteration1-report.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Iteration 1 Report\n\nPassed!  - Failed: 0, Passed: 2463, Skipped: 0, Total: 2463, Duration: 10 s - Core.dll\n")
+
+        # 2. Second project WITH an independent final_verified run bound to iteration 2 audit
+        proj_fv = os.path.join(self.root, "proj-aud-t01-fv")
+        os.makedirs(os.path.join(proj_fv, ".agent-runs", "antigravity-dev", "evidence", "2"), exist_ok=True)
+        with open(os.path.join(proj_fv, ".agent-runs", "antigravity-dev", "state.json"), "w", encoding="utf-8") as fh:
+            json.dump({
+                "schema": 1,
+                "project": proj_fv,
+                "iteration": 2,
+                "status": "done",
+                "last_audit": {"utc": "2026-12-10T23:55:00Z", "iteration": 2, "summary": "all verified"},
+                "last_run": {"run_id": "run-fv-2", "utc": "2026-12-10T23:46:00Z", "iteration": 2},
+                "last_test": {
+                    "command": "pytest",
+                    "exit_code": 0,
+                    "utc": "2026-12-10T23:50:00Z",
+                    "tail": ["=== 50 passed in 1.2s ==="],
+                },
+            }, fh)
+        with open(os.path.join(proj_fv, ".agent-runs", "antigravity-dev", "evidence", "2", "test.log"), "w", encoding="utf-8") as fh:
+            fh.write("=== 52 passed in 1.3s ===\n")
+
+        with open(os.path.join(self.data_dir, "projects.json"), "w", encoding="utf-8") as fh:
+            json.dump({"schema": 1, "projects": [{"path": proj_vs}, {"path": proj_fv}]}, fh)
+
+        tel_ingest.ingest_all(
+            self.db_path, data_dir=self.data_dir,
+            transcript_roots=[self.transcript_root],
+            runs_dir=self.runs_dir, guard_runs_dir=self.guard_dir,
+        )
+        # Verify idempotent re-ingest
+        st2 = tel_ingest.ingest_all(
+            self.db_path, data_dir=self.data_dir,
+            transcript_roots=[self.transcript_root],
+            runs_dir=self.runs_dir, guard_runs_dir=self.guard_dir,
+        )
+        self.assertEqual(st2["totals"]["inserted"], 0)
+
+        pid_vs = tel_ingest.project_hash(tel_ingest.norm_path(proj_vs))
+        pid_fv = tel_ingest.project_hash(tel_ingest.norm_path(proj_fv))
+        conn = tel_schema.connect(self.db_path, auto_migrate=False)
+        try:
+            vs_runs = [dict(r) for r in conn.execute("SELECT * FROM test_runs WHERE project_id = ? ORDER BY test_run_id", (pid_vs,)).fetchall()]
+            roles_vs = {r["role"] for r in vs_runs}
+            self.assertEqual(roles_vs, {"developer_reported", "supervisor_intermediate"})
+            self.assertNotIn("final_verified", roles_vs)
+
+            q_vs = tel_analytics.build_quality_payload(conn, project_id=pid_vs)
+            bvf_vs = q_vs["baseline_vs_final"][0]
+            self.assertFalse(bvf_vs["has_final_verified"])
+            self.assertIsNone(bvf_vs["final_passed"])
+            self.assertEqual(bvf_vs["final_status_label"], "No final verified test result recorded")
+            self.assertEqual(len(q_vs["test_runs_by_role"]["final_verified"]), 0)
+            self.assertEqual(len(q_vs["test_runs_by_role"]["supervisor_intermediate"]), 1)
+            self.assertEqual(len(q_vs["test_runs_by_role"]["developer_reported"]), 1)
+
+            q_fv = tel_analytics.build_quality_payload(conn, project_id=pid_fv)
+            bvf_fv = q_fv["baseline_vs_final"][0]
+            self.assertTrue(bvf_fv["has_final_verified"])
+            self.assertEqual(bvf_fv["final_passed"], 52)
+            self.assertEqual(bvf_fv["final_role"], "final_verified")
+
+            # Reports for VoxStride project must show "No final verified test result recorded" and list intermediate/dev separately
+            rep_vs = tel_export.build_period_report(conn, self.db_path, period="all", project_id=pid_vs)
+            md_vs = tel_export.render_report_markdown(rep_vs)
+            html_vs = tel_export.render_report_html(rep_vs)
+            self.assertIn("No final verified test result recorded", md_vs)
+            self.assertIn("supervisor_intermediate", md_vs)
+            self.assertIn("developer_reported", md_vs)
+            self.assertIn("No final verified test result recorded", html_vs)
+            self.assertIn("supervisor_intermediate", html_vs)
+            self.assertIn("developer_reported", html_vs)
+
+            # Text report also shows "No final verified test result recorded" for pid_vs and final_verified for pid_fv
+            rep_txt_obj, _ = tel_report.build_report_from_conn(conn, self.db_path)
+            rep_txt = tel_report.format_report_text(rep_txt_obj)
+            self.assertIn("No final verified test result recorded", rep_txt)
+            self.assertIn("role=final_verified", rep_txt)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

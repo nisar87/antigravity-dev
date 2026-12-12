@@ -33,7 +33,14 @@ from .export import (
 )
 from .ingest import ingest_all, record_live_usage_snapshot
 from .redact import redact_text
-from .report import _query_quota_latest, build_report_from_conn, project_display_map
+from .report import (
+    QUOTA_CAVEAT,
+    _query_quota_latest,
+    build_report_from_conn,
+    compute_quota_consumption,
+    project_display_map,
+    summarize_quota_consumption,
+)
 from .schema import open_readonly
 
 CSP_HEADER = (
@@ -929,11 +936,14 @@ class _DashboardHandler(http.server.BaseHTTPRequestHandler):
                         (pid,),
                     ).fetchall()
                 ]
+                tr_cols = {r[1] for r in conn.execute("PRAGMA table_info(test_runs)").fetchall()}
+                tr_role_sel = "role, recorded_utc, verified_ref," if "role" in tr_cols else "'supervisor_intermediate' AS role, NULL AS recorded_utc, NULL AS verified_ref,"
                 test_runs = [
                     dict(r)
                     for r in conn.execute(
-                        "SELECT test_run_id, iteration_id, command, execution_kind, passed, failed, errors, skipped, "
-                        "duration_s, exit_code, quality FROM test_runs WHERE project_id = ? ORDER BY test_run_id DESC",
+                        f"SELECT test_run_id, iteration_id, command, execution_kind, passed, failed, errors, skipped, "
+                        f"duration_s, exit_code, {tr_role_sel} quality FROM test_runs WHERE project_id = ? "
+                        "ORDER BY COALESCE(recorded_utc, '') DESC, test_run_id DESC",
                         (pid,),
                     ).fetchall()
                 ]
@@ -949,6 +959,8 @@ class _DashboardHandler(http.server.BaseHTTPRequestHandler):
                         ]
                     except sqlite3.OperationalError:
                         tr["parts"] = []
+                final_verified_runs = [t for t in test_runs if t.get("role") == "final_verified"]
+                final_verified_test_run = final_verified_runs[0] if final_verified_runs else None
                 findings = [
                     dict(r)
                     for r in conn.execute(
@@ -979,6 +991,8 @@ class _DashboardHandler(http.server.BaseHTTPRequestHandler):
                             "dispatches_list": dispatches,
                             "sessions": sessions,
                             "test_runs": test_runs,
+                            "final_verified_test_run": final_verified_test_run,
+                            "final_verified_message": None if final_verified_test_run else "No final verified test result recorded",
                             "findings": findings,
                             "interventions": interventions,
                         },
@@ -1019,11 +1033,16 @@ class _DashboardHandler(http.server.BaseHTTPRequestHandler):
 
             if path == "/api/quota":
                 latest_info = _query_quota_latest(conn)
+                disp_names = project_display_map(conn)
+                consumption, snaps_by_pool = compute_quota_consumption(conn, disp_names, return_snaps=True)
+                consumption_totals = summarize_quota_consumption(consumption, snaps_by_pool)
+                q_cols = {r[1] for r in conn.execute("PRAGMA table_info(quota_snapshots)").fetchall()}
+                role_sel = "snapshot_role, pair_key, iteration_num," if "snapshot_role" in q_cols else "'standalone' AS snapshot_role, NULL AS pair_key, NULL AS iteration_num,"
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT snapshot_id, captured_utc, pool, weekly_remaining, h5_remaining,
                            reset_utc, weekly_reset_utc, h5_reset_utc,
-                           blocked, source_kind, attribution_status, quality
+                           blocked, source_kind, attribution_status, {role_sel} quality
                     FROM quota_snapshots
                     ORDER BY captured_utc DESC, pool
                     LIMIT 100
@@ -1042,6 +1061,9 @@ class _DashboardHandler(http.server.BaseHTTPRequestHandler):
                         "blocked": bool(r["blocked"]),
                         "source_kind": r["source_kind"],
                         "attribution_status": r["attribution_status"],
+                        "snapshot_role": r["snapshot_role"],
+                        "pair_key": r["pair_key"],
+                        "iteration_num": r["iteration_num"],
                         "quality": r["quality"],
                     }
                     for r in rows
@@ -1054,6 +1076,9 @@ class _DashboardHandler(http.server.BaseHTTPRequestHandler):
                         "snapshots_total": latest_info["snapshots_total"],
                         "latest": latest_info["latest"],
                         "snapshots": snaps,
+                        "consumption": consumption,
+                        "consumption_totals": consumption_totals,
+                        "caveat": QUOTA_CAVEAT,
                         "quality": latest_info["quality"],
                     },
                 )

@@ -516,6 +516,10 @@ def compute_activity_full_cycle(act_row):
         "intervention_count": int(act_row.get("intervention_count") or 0),
         "guard_duration_s": act_row.get("guard_duration_s"),
         "guard_duration_quality": act_row.get("guard_duration_quality") or "unavailable",
+        "quota_delta_5h": act_row.get("quota_delta_5h"),
+        "quota_delta_weekly": act_row.get("quota_delta_weekly"),
+        "quota_attribution": act_row.get("quota_attribution") or "unattributable",
+        "quota_quality": act_row.get("quota_quality") or "unavailable",
         "wall_clock_s": act_row.get("wall_clock_s"),
         "brief_utc": act_row.get("brief_utc"),
         "verdict_utc": act_row.get("verdict_utc"),
@@ -869,23 +873,35 @@ def build_models_analytics_payload(conn, project_id=None, policy_path=None):
 
 
 def build_quality_payload(conn, project_id=None):
-    """Build /api/quality payload: baseline/final tests, new vs pre-existing failures, findings, corrections, interventions, verification."""
+    """Build /api/quality payload: final_verified vs intermediate/developer runs, failures, findings, corrections, interventions, verification."""
     disp_names = project_display_map(conn)
     p_where = "WHERE project_id = ?" if project_id is not None else ""
     p_params = (project_id,) if project_id is not None else ()
 
+    tr_cols = {r[1] for r in conn.execute("PRAGMA table_info(test_runs)").fetchall()}
+    has_role = "role" in tr_cols
+    role_sel = (
+        "t.role, t.recorded_utc, t.verified_ref,"
+        if has_role
+        else "'supervisor_intermediate' AS role, NULL AS recorded_utc, NULL AS verified_ref,"
+    )
     tr_rows = conn.execute(
         f"""
-        SELECT t.*, i.iter_num
+        SELECT t.test_run_id, t.iteration_id, t.project_id, t.command, t.execution_kind,
+               t.passed, t.failed, t.errors, t.skipped, t.duration_s, t.exit_code,
+               {role_sel} t.quality, i.iter_num
         FROM test_runs t
         LEFT JOIN iterations i ON i.iteration_id = t.iteration_id
         {("WHERE t.project_id = ?" if project_id is not None else "")}
-        ORDER BY COALESCE(t.project_id, ''), COALESCE(i.iter_num, 0) ASC, t.test_run_id ASC
+        ORDER BY COALESCE(t.project_id, ''), COALESCE(i.iter_num, 0) ASC, COALESCE(t.recorded_utc, '') ASC, t.test_run_id ASC
         """,
         p_params,
     ).fetchall()
     parts_by_run = {}
-    try:
+    has_parts_tbl = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='test_run_parts'"
+    ).fetchone() is not None
+    if has_parts_tbl:
         for pr in conn.execute(
             "SELECT part_id, test_run_id, part_index, assembly, passed, failed, errors, skipped, total, duration_s, quality "
             "FROM test_run_parts ORDER BY test_run_id, part_index ASC"
@@ -903,11 +919,10 @@ def build_quality_payload(conn, project_id=None):
                 "duration_s": pr["duration_s"],
                 "quality": pr["quality"],
             })
-    except sqlite3.OperationalError:
-        pass
 
     test_runs = []
     by_proj_tr = {}
+    by_role = {"final_verified": [], "supervisor_intermediate": [], "developer_reported": []}
     for r in tr_rows:
         pid = r["project_id"]
         pname = disp_names.get(pid, pid or "global")
@@ -917,6 +932,7 @@ def build_quality_payload(conn, project_id=None):
         s_cnt = int(r["skipped"]) if r["skipped"] is not None else None
         tr_parts = parts_by_run.get(r["test_run_id"], [])
         tot_cnt = (p_cnt + f_cnt + (e_cnt or 0) + (s_cnt or 0)) if (p_cnt is not None and f_cnt is not None) else None
+        role_val = r["role"] if r["role"] in ("developer_reported", "supervisor_intermediate", "final_verified") else "supervisor_intermediate"
         item = {
             "test_run_id": r["test_run_id"],
             "project_id": pid,
@@ -925,6 +941,9 @@ def build_quality_payload(conn, project_id=None):
             "iter_num": r["iter_num"],
             "command": r["command"],
             "execution_kind": r["execution_kind"],
+            "role": role_val,
+            "recorded_utc": r["recorded_utc"],
+            "verified_ref": r["verified_ref"],
             "passed": p_cnt,
             "failed": f_cnt,
             "errors": e_cnt,
@@ -938,67 +957,64 @@ def build_quality_payload(conn, project_id=None):
         }
         test_runs.append(item)
         by_proj_tr.setdefault(pid, []).append(item)
+        by_role[role_val].append(item)
 
     baseline_final = []
     for pid, items in sorted(by_proj_tr.items(), key=lambda kv: str(kv[0] or "")):
-        latest = items[-1]
+        sup_runs = [x for x in items if x["role"] != "developer_reported"]
+        final_runs = [x for x in items if x["role"] == "final_verified"]
+        inter_runs = [x for x in items if x["role"] == "supervisor_intermediate"]
+        dev_runs = [x for x in items if x["role"] == "developer_reported"]
+
+        latest = sup_runs[-1] if sup_runs else items[-1]
         latest_failed = (latest["failed"] + (latest["errors"] or 0)) if latest["counts_available"] else None
-        if len(items) >= 2:
-            base = items[0]
-            final = items[-1]
-            base_failed = (base["failed"] + (base["errors"] or 0)) if base["counts_available"] else None
-            final_failed = latest_failed
-            delta_passed = (final["passed"] - base["passed"]) if (base["counts_available"] and final["counts_available"]) else None
-            delta_failed = (final_failed - base_failed) if (base_failed is not None and final_failed is not None) else None
-            baseline_final.append({
-                "project_id": pid,
-                "project_name": latest["project_name"],
-                "runs_count": len(items),
-                "has_baseline_final": True,
-                "baseline_passed": base["passed"],
-                "baseline_failed": base_failed,
-                "baseline_exit_code": base["exit_code"],
-                "baseline_counts_available": base["counts_available"],
-                "final_passed": final["passed"],
-                "final_failed": final_failed,
-                "final_exit_code": final["exit_code"],
-                "final_counts_available": final["counts_available"],
-                "latest_passed": latest["passed"],
-                "latest_failed": latest_failed,
-                "latest_skipped": latest["skipped"],
-                "latest_total": latest["total"],
-                "latest_exit_code": latest["exit_code"],
-                "latest_counts_available": latest["counts_available"],
-                "latest_parts": latest["parts"],
-                "delta_passed": delta_passed,
-                "delta_failed": delta_failed,
-                "quality": final["quality"],
-            })
-        else:
-            baseline_final.append({
-                "project_id": pid,
-                "project_name": latest["project_name"],
-                "runs_count": len(items),
-                "has_baseline_final": False,
-                "baseline_passed": None,
-                "baseline_failed": None,
-                "baseline_exit_code": None,
-                "baseline_counts_available": False,
-                "final_passed": None,
-                "final_failed": None,
-                "final_exit_code": None,
-                "final_counts_available": False,
-                "latest_passed": latest["passed"],
-                "latest_failed": latest_failed,
-                "latest_skipped": latest["skipped"],
-                "latest_total": latest["total"],
-                "latest_exit_code": latest["exit_code"],
-                "latest_counts_available": latest["counts_available"],
-                "latest_parts": latest["parts"],
-                "delta_passed": None,
-                "delta_failed": None,
-                "quality": latest["quality"],
-            })
+        final = final_runs[-1] if final_runs else None
+        base = sup_runs[0] if (final is not None and len(sup_runs) >= 2 and sup_runs[0]["test_run_id"] != final["test_run_id"]) else None
+        has_bf = base is not None and final is not None
+        final_failed = (final["failed"] + (final["errors"] or 0)) if (final is not None and final["counts_available"]) else None
+        base_failed = (base["failed"] + (base["errors"] or 0)) if (base is not None and base["counts_available"]) else None
+        delta_passed = (final["passed"] - base["passed"]) if (has_bf and base["counts_available"] and final["counts_available"]) else None
+        delta_failed = (final_failed - base_failed) if (has_bf and base_failed is not None and final_failed is not None) else None
+
+        baseline_final.append({
+            "project_id": pid,
+            "project_name": latest["project_name"],
+            "runs_count": len(items),
+            "intermediate_runs_count": len(inter_runs),
+            "developer_reported_count": len(dev_runs),
+            "has_final_verified": final is not None,
+            "final_status_label": "final_verified" if final is not None else "No final verified test result recorded",
+            "final_test_run_id": final["test_run_id"] if final is not None else None,
+            "final_role": final["role"] if final is not None else None,
+            "final_recorded_utc": final["recorded_utc"] if final is not None else None,
+            "final_verified_ref": final["verified_ref"] if final is not None else None,
+            "final_passed": final["passed"] if final is not None else None,
+            "final_failed": final_failed,
+            "final_skipped": final["skipped"] if final is not None else None,
+            "final_total": final["total"] if final is not None else None,
+            "final_exit_code": final["exit_code"] if final is not None else None,
+            "final_counts_available": final["counts_available"] if final is not None else False,
+            "final_parts": final["parts"] if final is not None else [],
+            "final_quality": final["quality"] if final is not None else "unavailable",
+            "has_baseline_final": has_bf,
+            "baseline_passed": base["passed"] if has_bf else None,
+            "baseline_failed": base_failed if has_bf else None,
+            "baseline_exit_code": base["exit_code"] if has_bf else None,
+            "baseline_counts_available": base["counts_available"] if has_bf else False,
+            "latest_test_run_id": latest["test_run_id"],
+            "latest_role": latest["role"],
+            "latest_recorded_utc": latest["recorded_utc"],
+            "latest_passed": latest["passed"],
+            "latest_failed": latest_failed,
+            "latest_skipped": latest["skipped"],
+            "latest_total": latest["total"],
+            "latest_exit_code": latest["exit_code"],
+            "latest_counts_available": latest["counts_available"],
+            "latest_parts": latest["parts"],
+            "delta_passed": delta_passed,
+            "delta_failed": delta_failed,
+            "quality": final["quality"] if final is not None else latest["quality"],
+        })
 
     tf_where = "WHERE t.project_id = ?" if project_id is not None else ""
     tf_rows = conn.execute(
@@ -1129,6 +1145,8 @@ def build_quality_payload(conn, project_id=None):
         "project_id": project_id,
         "baseline_vs_final": baseline_final,
         "test_runs": test_runs,
+        "test_runs_by_role": by_role,
+        "no_final_verified_message": "No final verified test result recorded",
         "test_failures_summary": fail_counts,
         "test_failures": test_failures,
         "findings": findings_list,

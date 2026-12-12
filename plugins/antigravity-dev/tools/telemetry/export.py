@@ -14,7 +14,7 @@ import zipfile
 sys.dont_write_bytecode = True
 
 from .redact import project_hash, redact_text
-from .report import project_display_map
+from .report import QUOTA_CAVEAT, compute_quota_consumption, project_display_map, summarize_quota_consumption
 from .schema import connect, get_schema_version
 
 VALID_PERIODS = ("day", "week", "month", "all")
@@ -139,120 +139,7 @@ def _max_db_timestamp(conn):
 
 
 def _compute_quota_consumption(conn, disp_names, start_dt, end_dt, project_id=None):
-    all_snaps = conn.execute(
-        """
-        SELECT snapshot_id, captured_utc, pool, weekly_remaining, h5_remaining,
-               attributable_dispatch_id, attribution_status, quality
-        FROM quota_snapshots
-        ORDER BY pool, captured_utc ASC, rowid ASC
-        """
-    ).fetchall()
-
-    all_disps = conn.execute(
-        """
-        SELECT dispatch_id, project_id, run_id,
-               COALESCE(guard_started_utc, wrapper_started_utc) AS start_utc,
-               COALESCE(guard_ended_utc, wrapper_ended_utc) AS end_utc,
-               guard_state
-        FROM dispatches
-        WHERE COALESCE(dispatch_kind, 'dispatch') = 'dispatch'
-        """
-    ).fetchall()
-
-    disp_windows = []
-    for d in all_disps:
-        st_dt = _parse_utc_dt(d["start_utc"])
-        if st_dt is None:
-            continue
-        en_dt = _parse_utc_dt(d["end_utc"])
-        disp_windows.append({
-            "dispatch_id": d["dispatch_id"],
-            "project_id": d["project_id"],
-            "run_id": d["run_id"],
-            "start_dt": st_dt,
-            "end_dt": en_dt,
-            "running": (d["guard_state"] or "").lower() == "running",
-        })
-
-    by_pool = {}
-    for s in all_snaps:
-        if not _in_period(s["captured_utc"], start_dt, end_dt):
-            continue
-        by_pool.setdefault(s["pool"], []).append(s)
-
-    transitions = []
-    for pool in sorted(by_pool.keys()):
-        snaps = by_pool[pool]
-        for idx in range(1, len(snaps)):
-            prev_s = snaps[idx - 1]
-            curr_s = snaps[idx]
-            prev_dt = _parse_utc_dt(prev_s["captured_utc"])
-            curr_dt = _parse_utc_dt(curr_s["captured_utc"])
-            if prev_dt is None or curr_dt is None:
-                continue
-
-            w_prev = prev_s["weekly_remaining"]
-            w_curr = curr_s["weekly_remaining"]
-            h_prev = prev_s["h5_remaining"]
-            h_curr = curr_s["h5_remaining"]
-            w_raw = round(float(w_prev) - float(w_curr), 6) if (w_prev is not None and w_curr is not None) else None
-            h_raw = round(float(h_prev) - float(h_curr), 6) if (h_prev is not None and h_curr is not None) else None
-            w_status = "unavailable" if w_raw is None else ("replenished" if w_raw < 0 else "consumed")
-            h_status = "unavailable" if h_raw is None else ("replenished" if h_raw < 0 else "consumed")
-            w_delta = w_raw if (w_raw is not None and w_raw >= 0) else None
-            h_delta = h_raw if (h_raw is not None and h_raw >= 0) else None
-            w_replenished = round(-w_raw, 6) if (w_raw is not None and w_raw < 0) else None
-            h_replenished = round(-h_raw, 6) if (h_raw is not None and h_raw < 0) else None
-
-            overlapping = []
-            for dw in disp_windows:
-                d_end = curr_dt if (dw["end_dt"] is None and dw["running"]) else (dw["end_dt"] or dw["start_dt"])
-                if dw["start_dt"] <= curr_dt and d_end >= prev_dt:
-                    overlapping.append(dw)
-
-            attr_status = "unattributable"
-            attr_dispatch = None
-            attr_project = None
-            if len(overlapping) == 1:
-                only = overlapping[0]
-                if project_id is None or only["project_id"] == project_id:
-                    attr_status = "attributable"
-                    attr_dispatch = only["run_id"] or only["dispatch_id"]
-                    pid = only["project_id"]
-                    attr_project = disp_names.get(pid, pid) if pid else None
-            elif curr_s["attribution_status"] == "attributable" and curr_s["attributable_dispatch_id"] and len(overlapping) == 0:
-                drow = conn.execute(
-                    "SELECT dispatch_id, project_id, run_id FROM dispatches WHERE dispatch_id = ?",
-                    (curr_s["attributable_dispatch_id"],),
-                ).fetchone()
-                if drow is not None and (project_id is None or drow["project_id"] == project_id):
-                    attr_status = "attributable"
-                    attr_dispatch = drow["run_id"] or drow["dispatch_id"]
-                    pid = drow["project_id"]
-                    attr_project = disp_names.get(pid, pid) if pid else None
-
-            qual = "measured" if (prev_s["quality"] == "measured" and curr_s["quality"] == "measured") else "reported"
-            transitions.append({
-                "pool": pool,
-                "from_utc": prev_s["captured_utc"],
-                "to_utc": curr_s["captured_utc"],
-                "weekly_start": w_prev,
-                "weekly_end": w_curr,
-                "weekly_consumed": w_delta,
-                "weekly_replenished": w_replenished,
-                "weekly_status": w_status,
-                "h5_start": h_prev,
-                "h5_end": h_curr,
-                "h5_consumed": h_delta,
-                "h5_replenished": h_replenished,
-                "h5_status": h_status,
-                "attribution_status": attr_status,
-                "attributable_dispatch_id": attr_dispatch,
-                "attributable_project": attr_project,
-                "quality": qual,
-            })
-
-    return transitions
+    return compute_quota_consumption(conn, disp_names, start_dt=start_dt, end_dt=end_dt, project_id=project_id)
 
 
 def build_period_report(conn, db_path, period="all", project_id=None, now_utc=None, deterministic=False):
@@ -369,30 +256,67 @@ def build_period_report(conn, db_path, period="all", project_id=None, now_utc=No
         "quality": disp_quality,
     }
 
-    # Quota consumption between snapshots
-    quota_consumption = _compute_quota_consumption(conn, disp_names, start_dt, end_dt, project_id=project_id)
-    qc_totals_map = {}
-    for q in quota_consumption:
-        pool = q["pool"]
-        ent = qc_totals_map.setdefault(pool, {
-            "pool": pool,
-            "weekly_consumed_total": 0.0,
-            "h5_consumed_total": 0.0,
-            "consumed_transitions": 0,
-            "replenished_transitions": 0,
-            "quality": q["quality"],
+    # Quota consumption between snapshots (canonical max(0, before - after) per dispatch)
+    quota_consumption, q_snaps_by_pool = compute_quota_consumption(
+        conn, disp_names, start_dt=start_dt, end_dt=end_dt, project_id=project_id, return_snaps=True
+    )
+    quota_consumption_totals = summarize_quota_consumption(quota_consumption, q_snaps_by_pool)
+
+    # Test results by role (final_verified vs supervisor_intermediate vs developer_reported)
+    tr_cols = {r[1] for r in conn.execute("PRAGMA table_info(test_runs)").fetchall()}
+    tr_role_sel = "t.role, t.recorded_utc, t.verified_ref," if "role" in tr_cols else "'supervisor_intermediate' AS role, NULL AS recorded_utc, NULL AS verified_ref,"
+    tr_sql = (
+        f"SELECT t.test_run_id, t.project_id, t.iteration_id, t.command, t.passed, t.failed, t.errors, t.skipped, "
+        f"t.duration_s, t.exit_code, {tr_role_sel} t.quality, i.iter_num "
+        "FROM test_runs t LEFT JOIN iterations i ON i.iteration_id = t.iteration_id"
+        + (" WHERE t.project_id = ?" if project_id is not None else "")
+        + " ORDER BY COALESCE(t.project_id, ''), COALESCE(i.iter_num, 0) ASC, COALESCE(t.recorded_utc, '') ASC, t.test_run_id ASC"
+    )
+    all_tr_rows = conn.execute(tr_sql, c_params).fetchall()
+    tr_rows_period = [
+        r for r in all_tr_rows
+        if (start_dt is None and end_dt is None) or not r["recorded_utc"] or _in_period(r["recorded_utc"], start_dt, end_dt)
+    ]
+    test_runs_by_role = {"final_verified": [], "supervisor_intermediate": [], "developer_reported": []}
+    for r in tr_rows_period:
+        role_v = r["role"] if r["role"] in test_runs_by_role else "supervisor_intermediate"
+        pid = r["project_id"]
+        test_runs_by_role[role_v].append({
+            "test_run_id": r["test_run_id"],
+            "project_id": pid,
+            "project_name": redact_text(disp_names.get(pid, pid or "global")),
+            "iter_num": r["iter_num"],
+            "command": redact_text(r["command"] or "-"),
+            "role": role_v,
+            "recorded_utc": r["recorded_utc"],
+            "verified_ref": r["verified_ref"],
+            "passed": r["passed"],
+            "failed": r["failed"],
+            "errors": r["errors"],
+            "skipped": r["skipped"],
+            "duration_s": r["duration_s"],
+            "exit_code": r["exit_code"],
+            "quality": r["quality"],
         })
-        if q.get("weekly_consumed") is not None:
-            ent["weekly_consumed_total"] = round(ent["weekly_consumed_total"] + float(q["weekly_consumed"]), 6)
-        if q.get("h5_consumed") is not None:
-            ent["h5_consumed_total"] = round(ent["h5_consumed_total"] + float(q["h5_consumed"]), 6)
-        if q.get("weekly_status") == "replenished" or q.get("h5_status") == "replenished":
-            ent["replenished_transitions"] += 1
-        if q.get("weekly_consumed") is not None or q.get("h5_consumed") is not None:
-            ent["consumed_transitions"] += 1
-        if q["quality"] != "measured":
-            ent["quality"] = "reported"
-    quota_consumption_totals = [qc_totals_map[k] for k in sorted(qc_totals_map)]
+
+    test_summary_per_project = []
+    for pr in proj_rows:
+        pid = pr["project_id"]
+        pname = redact_text(disp_names.get(pid, pr["name"]))
+        f_list = [x for x in test_runs_by_role["final_verified"] if x["project_id"] == pid]
+        i_list = [x for x in test_runs_by_role["supervisor_intermediate"] if x["project_id"] == pid]
+        d_list = [x for x in test_runs_by_role["developer_reported"] if x["project_id"] == pid]
+        if f_list or i_list or d_list:
+            fv = f_list[-1] if f_list else None
+            test_summary_per_project.append({
+                "project_id": pid,
+                "project_name": pname,
+                "has_final_verified": fv is not None,
+                "final_verified": fv,
+                "final_message": None if fv is not None else "No final verified test result recorded",
+                "supervisor_intermediate_count": len(i_list),
+                "developer_reported_count": len(d_list),
+            })
 
     # Per-project table
     per_project = []
@@ -430,6 +354,9 @@ def build_period_report(conn, db_path, period="all", project_id=None, now_utc=No
             "unguarded": p_unguarded,
             "disagreements": p_disagree,
             "security_flags": p_sec,
+            "final_verified_tests": sum(1 for x in test_runs_by_role["final_verified"] if x["project_id"] == pid),
+            "intermediate_tests": sum(1 for x in test_runs_by_role["supervisor_intermediate"] if x["project_id"] == pid),
+            "developer_reported_tests": sum(1 for x in test_runs_by_role["developer_reported"] if x["project_id"] == pid),
             "quality": pq,
         })
 
@@ -584,10 +511,18 @@ def build_period_report(conn, db_path, period="all", project_id=None, now_utc=No
             "dispatches": disp_tot,
             "quota_consumption": quota_consumption,
             "quota_consumption_totals": quota_consumption_totals,
+            "quota_caveat": QUOTA_CAVEAT,
         },
         "per_project": per_project,
         "per_model": per_model,
         "daily_trend": daily_trend,
+        "test_results": {
+            "per_project": test_summary_per_project,
+            "final_verified": test_runs_by_role["final_verified"],
+            "supervisor_intermediate": test_runs_by_role["supervisor_intermediate"],
+            "developer_reported": test_runs_by_role["developer_reported"],
+            "no_final_verified_message": "No final verified test result recorded",
+        },
         "data_quality_summary": dq_rows,
     }
 
@@ -597,8 +532,18 @@ def _fmt_val(v):
 
 
 def _fmt_quota_delta(consumed, replenished, status):
+    if status == "replenished_during_dispatch":
+        return (
+            f"replenished_during_dispatch (0.000000 consumed, +{replenished:.6f}) [FLAGGED]"
+            if replenished is not None
+            else "replenished_during_dispatch (0.000000 consumed) [FLAGGED]"
+        )
     if status == "replenished":
         return f"replenished (+{replenished:.6f})" if replenished is not None else "replenished"
+    if status == "outside_dispatch":
+        return "outside_dispatch (not dispatch consumption)"
+    if status == "unchanged":
+        return "0.000000 (unchanged)"
     if consumed is not None:
         return f"{consumed:.6f}"
     return "unavailable"
@@ -653,10 +598,10 @@ def render_report_markdown(rep):
 
     lines.extend([
         "",
-        "### Quota Consumption Between Snapshots (Account-Wide)",
+        f"### Quota Consumption Between Snapshots ({QUOTA_CAVEAT})",
         "",
-        "| Pool | From UTC | To UTC | Weekly Consumed | 5h Consumed | Attribution | Attributable Dispatch | Quality |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Pool | Kind | From UTC | To UTC | Weekly Consumed | 5h Consumed | Attribution | Attributable Dispatch | Flag | Quality |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ])
     qc = t["quota_consumption"]
     if qc:
@@ -665,23 +610,30 @@ def render_report_markdown(rep):
             hc = _fmt_quota_delta(q.get("h5_consumed"), q.get("h5_replenished"), q.get("h5_status"))
             attr = q["attribution_status"]
             adisp = q["attributable_dispatch_id"] or "unattributable"
-            lines.append(f"| {q['pool']} | {q['from_utc']} | {q['to_utc']} | {wc} | {hc} | {attr} | {adisp} | {q['quality']} |")
+            flag_s = q.get("flag_reason") or "-"
+            tkind = q.get("transition_kind") or "standalone"
+            lines.append(f"| {q['pool']} | {tkind} | {q['from_utc']} | {q['to_utc']} | {wc} | {hc} | {attr} | {adisp} | {flag_s} | {q['quality']} |")
     else:
-        lines.append("| none | - | - | unavailable | unavailable | unattributable | - | unavailable |")
+        lines.append("| none | - | - | - | unavailable | unavailable | unattributable | - | - | unavailable |")
 
     qct = t.get("quota_consumption_totals") or []
     if qct:
         lines.extend([
             "",
-            "#### Quota Consumption Totals (Replenished Excluded)",
+            f"#### Quota Consumption Totals ({QUOTA_CAVEAT}; Replenished Never Subtracted)",
             "",
-            "| Pool | Weekly Consumed Total | 5h Consumed Total | Consumed Transitions | Replenished Excluded | Quality |",
-            "| --- | --- | --- | --- | --- | --- |",
+            "| Pool | Weekly Consumed | 5h Consumed | Weekly Replenished | 5h Replenished | Weekly net change | 5h net change | Consumed Pairs | Replenished | Flagged | Quality |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ])
         for tot in qct:
+            w_net = f"{tot['weekly_net_change']:.6f}" if tot.get("weekly_net_change") is not None else "unavailable"
+            h_net = f"{tot['h5_net_change']:.6f}" if tot.get("h5_net_change") is not None else "unavailable"
             lines.append(
                 f"| {tot['pool']} | {tot['weekly_consumed_total']:.6f} | {tot['h5_consumed_total']:.6f} | "
-                f"{tot['consumed_transitions']} | {tot['replenished_transitions']} | {tot['quality']} |"
+                f"{tot.get('weekly_replenished_total', 0.0):.6f} | {tot.get('h5_replenished_total', 0.0):.6f} | "
+                f"{w_net} | {h_net} | "
+                f"{tot['consumed_transitions']} | {tot['replenished_transitions']} | "
+                f"{tot.get('replenished_during_dispatch_count', 0)} | {tot['quality']} |"
             )
 
     lines.extend([
@@ -737,6 +689,57 @@ def render_report_markdown(rep):
             )
     else:
         lines.append("| none | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | unavailable |")
+
+    lines.extend([
+        "",
+        "## Test Results: Final Verified vs Intermediate / Developer",
+        "",
+        "### Final Verified Test Results (Per Project)",
+        "",
+        "| Project | Role | Passed / Failed / Skipped | Exit | Recorded UTC | Verification | Quality |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ])
+    tr_block = rep.get("test_results") or {}
+    ts_proj = tr_block.get("per_project") or []
+    if ts_proj:
+        for tp in ts_proj:
+            fv = tp.get("final_verified")
+            if fv:
+                cnt_s = (
+                    f"{fv['passed']} / {fv['failed']} / {fv['skipped'] or 0}"
+                    if fv.get("passed") is not None and fv.get("failed") is not None
+                    else "counts unavailable"
+                )
+                lines.append(
+                    f"| {tp['project_name']} | final_verified | {cnt_s} | {_fmt_val(fv.get('exit_code'))} | "
+                    f"{fv.get('recorded_utc') or 'unavailable'} | {fv.get('verified_ref') or '-'} | {fv['quality']} |"
+                )
+            else:
+                lines.append(
+                    f"| {tp['project_name']} | none | No final verified test result recorded | - | - | - | unavailable |"
+                )
+    else:
+        lines.append("| none | none | No final verified test result recorded | - | - | - | unavailable |")
+
+    other_runs = (tr_block.get("supervisor_intermediate") or []) + (tr_block.get("developer_reported") or [])
+    if other_runs:
+        lines.extend([
+            "",
+            "### Intermediate & Developer-Reported Test Runs (Separate from Final Verified)",
+            "",
+            "| Project | Run ID | Role | Command | Passed / Failed / Skipped | Exit | Recorded UTC | Quality |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ])
+        for tr in other_runs:
+            cnt_s = (
+                f"{tr['passed']} / {tr['failed']} / {tr['skipped'] or 0}"
+                if tr.get("passed") is not None and tr.get("failed") is not None
+                else "counts unavailable"
+            )
+            lines.append(
+                f"| {tr['project_name']} | `{tr['test_run_id']}` | {tr['role']} | `{tr['command']}` | "
+                f"{cnt_s} | {_fmt_val(tr.get('exit_code'))} | {tr.get('recorded_utc') or 'unavailable'} | {tr['quality']} |"
+            )
 
     lines.extend([
         "",
@@ -801,12 +804,14 @@ def render_report_html(rep):
     quota_rows = [
         [
             q["pool"],
+            q.get("transition_kind") or "standalone",
             q["from_utc"],
             q["to_utc"],
             _fmt_quota_delta(q.get("weekly_consumed"), q.get("weekly_replenished"), q.get("weekly_status")),
             _fmt_quota_delta(q.get("h5_consumed"), q.get("h5_replenished"), q.get("h5_status")),
             q["attribution_status"],
             q["attributable_dispatch_id"] or "unattributable",
+            q.get("flag_reason") or "-",
             q["quality"],
         ]
         for q in t["quota_consumption"]
@@ -816,8 +821,13 @@ def render_report_html(rep):
             tot["pool"],
             f"{tot['weekly_consumed_total']:.6f}",
             f"{tot['h5_consumed_total']:.6f}",
+            f"{tot.get('weekly_replenished_total', 0.0):.6f}",
+            f"{tot.get('h5_replenished_total', 0.0):.6f}",
+            f"{tot['weekly_net_change']:.6f}" if tot.get("weekly_net_change") is not None else "unavailable",
+            f"{tot['h5_net_change']:.6f}" if tot.get("h5_net_change") is not None else "unavailable",
             tot["consumed_transitions"],
             tot["replenished_transitions"],
+            tot.get("replenished_during_dispatch_count", 0),
             tot["quality"],
         ]
         for tot in (t.get("quota_consumption_totals") or [])
@@ -848,6 +858,32 @@ def render_report_html(rep):
             day["disagreements"], day["quality"],
         ]
         for day in rep["daily_trend"]
+    ]
+    tr_block = rep.get("test_results") or {}
+    final_proj_rows = []
+    for tp in (tr_block.get("per_project") or []):
+        fv = tp.get("final_verified")
+        if fv:
+            cnt_s = (
+                f"{fv['passed']} / {fv['failed']} / {fv['skipped'] or 0}"
+                if fv.get("passed") is not None and fv.get("failed") is not None
+                else "counts unavailable"
+            )
+            final_proj_rows.append([
+                tp["project_name"], "final_verified", cnt_s, _fmt_val(fv.get("exit_code")),
+                fv.get("recorded_utc") or "unavailable", fv.get("verified_ref") or "-", fv["quality"],
+            ])
+        else:
+            final_proj_rows.append([
+                tp["project_name"], "none", "No final verified test result recorded", "-", "-", "-", "unavailable",
+            ])
+    other_test_rows = [
+        [
+            tr["project_name"], tr["test_run_id"], tr["role"], tr["command"],
+            f"{tr['passed']} / {tr['failed']} / {tr['skipped'] or 0}" if (tr.get("passed") is not None and tr.get("failed") is not None) else "counts unavailable",
+            _fmt_val(tr.get("exit_code")), tr.get("recorded_utc") or "unavailable", tr["quality"],
+        ]
+        for tr in ((tr_block.get("supervisor_intermediate") or []) + (tr_block.get("developer_reported") or []))
     ]
     dq_rows = [
         [
@@ -897,10 +933,10 @@ def render_report_html(rep):
         '<section class="card"><h2>Dispatches by Authoritative Status</h2>',
         _html_table(["Authoritative Status", "Count", "Quality"], status_rows),
         "</section>",
-        '<section class="card"><h2>Quota Consumption Between Snapshots (Account-Wide)</h2>',
-        _html_table(["Pool", "From UTC", "To UTC", "Weekly Consumed", "5h Consumed", "Attribution", "Attributable Dispatch", "Quality"], quota_rows),
-        "<h3>Quota Consumption Totals (Replenished Excluded)</h3>",
-        _html_table(["Pool", "Weekly Consumed Total", "5h Consumed Total", "Consumed Transitions", "Replenished Excluded", "Quality"], quota_total_rows),
+        f'<section class="card"><h2>Quota Consumption Between Snapshots ({_esc(QUOTA_CAVEAT)})</h2>',
+        _html_table(["Pool", "Kind", "From UTC", "To UTC", "Weekly Consumed", "5h Consumed", "Attribution", "Attributable Dispatch", "Flag", "Quality"], quota_rows),
+        f"<h3>Quota Consumption Totals ({_esc(QUOTA_CAVEAT)}; Replenished Never Subtracted)</h3>",
+        _html_table(["Pool", "Weekly Consumed", "5h Consumed", "Weekly Replenished", "5h Replenished", "Weekly net change", "5h net change", "Consumed Pairs", "Replenished", "Flagged", "Quality"], quota_total_rows),
         "</section>",
         '<section class="card"><h2>Per-Project Summary</h2>',
         _html_table(["Project", "Language", "Path", "Claude Resp", "Claude Out", "Claude Cache Read", "agy Runs", "agy Out", "Dispatches", "Guarded", "Unguarded", "Disagreements", "Quality"], proj_rows),
@@ -910,6 +946,12 @@ def render_report_html(rep):
         "</section>",
         '<section class="card"><h2>Daily Trend (UTC)</h2>',
         _html_table(["Date (UTC)", "Claude Resp", "Claude Out", "Claude Cache Read", "agy Runs", "agy Out", "Dispatches", "Guarded", "Unguarded", "Disagreements", "Quality"], daily_rows),
+        "</section>",
+        '<section class="card"><h2>Test Results: Final Verified vs Intermediate / Developer</h2>',
+        "<h3>Final Verified Test Results (Per Project)</h3>",
+        _html_table(["Project", "Role", "Passed / Failed / Skipped", "Exit", "Recorded UTC", "Verification", "Quality"], final_proj_rows),
+        "<h3>Intermediate & Developer-Reported Test Runs (Separate from Final Verified)</h3>",
+        _html_table(["Project", "Run ID", "Role", "Command", "Passed / Failed / Skipped", "Exit", "Recorded UTC", "Quality"], other_test_rows),
         "</section>",
         '<section class="card"><h2>Data-Quality Summary</h2>',
         _html_table(["Entity", "Total", "measured", "reported", "imported", "declared", "estimated", "unavailable"], dq_rows),
@@ -975,6 +1017,10 @@ def render_report_csv_tables(rep):
             q.get("h5_replenished"),
             q["attribution_status"], q["attributable_dispatch_id"] or "unattributable",
             q["attributable_project"] or "unattributable", q["quality"],
+            q.get("transition_kind") or "standalone",
+            q.get("weekly_status"), q.get("h5_status"),
+            "true" if q.get("flagged") else "false",
+            q.get("caveat") or QUOTA_CAVEAT,
         ]
         for q in t["quota_consumption"]
     ]
@@ -985,7 +1031,9 @@ def render_report_csv_tables(rep):
             p["claude_thinking_tokens"], p["claude_cache_read_tokens"], p["claude_cache_write_tokens"],
             p["agy_runs"], p["agy_input_tokens"], p["agy_output_tokens"],
             p["agy_thinking_tokens"], p["agy_cache_read_tokens"],
-            p["dispatches_total"], p["guarded"], p["unguarded"], p["disagreements"], p["security_flags"], p["quality"],
+            p["dispatches_total"], p["guarded"], p["unguarded"], p["disagreements"], p["security_flags"],
+            p.get("final_verified_tests", 0), p.get("intermediate_tests", 0), p.get("developer_reported_tests", 0),
+            p["quality"],
         ]
         for p in rep["per_project"]
     ]
@@ -1021,6 +1069,7 @@ def render_report_csv_tables(rep):
                 "pool", "from_utc", "to_utc", "weekly_start", "weekly_end", "weekly_consumed", "weekly_replenished",
                 "h5_start", "h5_end", "h5_consumed", "h5_replenished", "attribution_status",
                 "attributable_dispatch_id", "attributable_project", "quality",
+                "transition_kind", "weekly_status", "h5_status", "flagged", "caveat",
             ],
             quota_rows,
         ),
@@ -1031,7 +1080,8 @@ def render_report_csv_tables(rep):
                 "claude_thinking_tokens", "claude_cache_read_tokens", "claude_cache_write_tokens",
                 "agy_runs", "agy_input_tokens", "agy_output_tokens",
                 "agy_thinking_tokens", "agy_cache_read_tokens",
-                "dispatches_total", "guarded", "unguarded", "disagreements", "security_flags", "quality",
+                "dispatches_total", "guarded", "unguarded", "disagreements", "security_flags",
+                "final_verified_tests", "intermediate_tests", "developer_reported_tests", "quality",
             ],
             proj_rows,
         ),

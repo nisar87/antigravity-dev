@@ -79,6 +79,17 @@ function flagBadges(d) {
   return el("span", { className: "badge-group" }, list);
 }
 
+function testRoleBadge(role) {
+  const r = role || "supervisor_intermediate";
+  if (r === "final_verified") {
+    return statusBadge("final_verified", "ok", "check", "Supervisor run bound to final verification");
+  }
+  if (r === "developer_reported") {
+    return statusBadge("developer_reported", "neutral", "info", "Developer-reported test result from iteration report");
+  }
+  return statusBadge("supervisor_intermediate", "warn", "info", "Intermediate supervisor run (not bound to final verification)");
+}
+
 // 1. OVERVIEW VIEW
 export function renderOverviewView(root, { overview, selectedProjectId, showEmptyProjects, lastQuotaError, refreshQuota }) {
   const rootStack = el("div", { className: "view-stack" });
@@ -207,6 +218,33 @@ export function renderOverviewView(root, { overview, selectedProjectId, showEmpt
       refreshQuota();
     });
   }
+  const fmtPctPoints = (val) => {
+    if (val === null || val === undefined) return "unavailable";
+    return `${(Number(val) * 100).toFixed(2)}%`;
+  };
+  const fmtQcDelta = (consumed, replenished, status) => {
+    if (status === "replenished_during_dispatch") {
+      return replenished !== null && replenished !== undefined
+        ? `replenished_during_dispatch (0.00% consumed, +${(replenished * 100).toFixed(2)}%)`
+        : "replenished_during_dispatch (0.00% consumed)";
+    }
+    if (status === "replenished") {
+      return replenished !== null && replenished !== undefined
+        ? `replenished (+${(replenished * 100).toFixed(2)}%)`
+        : "replenished";
+    }
+    if (status === "outside_dispatch") {
+      return "outside_dispatch (not dispatch consumption)";
+    }
+    if (status === "unchanged") {
+      return "0.00% (unchanged)";
+    }
+    if (consumed !== null && consumed !== undefined) {
+      return `${(consumed * 100).toFixed(2)}%`;
+    }
+    return "unavailable";
+  };
+
   const quotaCard = el("section", { className: "card" }, [
     el("div", { className: "card-header" }, [
       el("h3", { className: "card-title", text: "Subscription Quota (Account-Wide)" }),
@@ -218,7 +256,7 @@ export function renderOverviewView(root, { overview, selectedProjectId, showEmpt
     ]),
     el("p", {
       className: "muted",
-      text: "Account-wide subscription pool headroom. Never attributed to or duplicated across individual projects.",
+      text: "Account-wide subscription pool headroom (may include other usage). Never attributed to or duplicated across individual projects.",
     }),
   ]);
   if (lastQuotaError) {
@@ -240,6 +278,25 @@ export function renderOverviewView(root, { overview, selectedProjectId, showEmpt
           q.h5_reset_utc || q.reset_utc || "unavailable",
           q.blocked ? statusBadge("blocked", "danger", "shield-x") : statusBadge("available", "ok", "check"),
           qualityBadge(q.quality),
+        ])
+      )
+    );
+  }
+  const ovConsTotals = quota.consumption_totals || [];
+  if (ovConsTotals.length > 0) {
+    quotaCard.appendChild(el("h4", { className: "card-title", text: "Period Quota Consumption (Account-Wide — may include other usage)" }));
+    quotaCard.appendChild(
+      buildTable(
+        ["Pool", "Weekly Consumed", "Weekly Replenished", "Weekly net change", "5h Consumed", "5h Replenished", "5h net change", "Flagged"],
+        ovConsTotals.map((tot) => [
+          tot.pool,
+          fmtPctPoints(tot.weekly_consumed_total),
+          fmtPctPoints(tot.weekly_replenished_total),
+          fmtPctPoints(tot.weekly_net_change),
+          fmtPctPoints(tot.h5_consumed_total),
+          fmtPctPoints(tot.h5_replenished_total),
+          fmtPctPoints(tot.h5_net_change),
+          tot.flagged ? statusBadge(`flagged (${tot.replenished_during_dispatch_count})`, "warn", "warn") : statusBadge("none", "ok", "check"),
         ])
       )
     );
@@ -387,6 +444,36 @@ export function renderProjectDetailView(root, { projectId, projects, showEmptyPr
         ])
       );
 
+      const fvRun = p.final_verified_test_run || testRuns.find((t) => t.role === "final_verified") || null;
+      const otherTestRuns = testRuns.filter((t) => t.role !== "final_verified");
+      const fvCard = el("section", { className: "card" }, [
+        el("div", { className: "card-header" }, [
+          el("h3", { className: "card-title", text: "Final Verified Test Result" }),
+          fvRun ? testRoleBadge("final_verified") : statusBadge("not recorded", "warn", "warn"),
+        ]),
+      ]);
+      if (fvRun) {
+        const hasCnt = fvRun.passed !== null && fvRun.passed !== undefined && fvRun.failed !== null && fvRun.failed !== undefined;
+        fvCard.appendChild(
+          buildTable(
+            ["Run ID", "Command", "Passed / Failed / Skipped", "Duration", "Exit", "Recorded UTC", "Verification", "Quality"],
+            [[
+              el("span", { className: "mono", text: fvRun.test_run_id }),
+              fvRun.command || "-",
+              hasCnt ? `${fmtNum(fvRun.passed)} / ${fmtNum(fvRun.failed)} / ${fmtNum(fvRun.skipped ?? 0)}` : fmtTestRunOutcome(fvRun.passed, fvRun.failed, false, fvRun.exit_code),
+              fmtDuration(fvRun.duration_s),
+              fvRun.exit_code ?? "-",
+              fvRun.recorded_utc || "unavailable",
+              fvRun.verified_ref || "-",
+              qualityBadge(fvRun.quality),
+            ]]
+          )
+        );
+      } else {
+        fvCard.appendChild(el("div", { className: "empty-state", text: p.final_verified_message || "No final verified test result recorded" }));
+      }
+      holder.appendChild(fvCard);
+
       // Build unified timeline
       const timeline = [];
       for (const s of sessions) {
@@ -416,9 +503,9 @@ export function renderProjectDetailView(root, { projectId, projects, showEmptyPr
           : fmtTestRunOutcome(tr.passed, tr.failed, false, tr.exit_code);
         const trFailed = hasCounts ? Boolean(tr.failed || tr.errors) : (tr.exit_code !== null && tr.exit_code !== undefined && tr.exit_code !== 0);
         timeline.push({
-          ts: "",
+          ts: tr.recorded_utc || "",
           kind: "test",
-          title: `Test Run ${tr.test_run_id} (${tr.execution_kind || "exec"})`,
+          title: `Test Run ${tr.test_run_id} [${tr.role || "supervisor_intermediate"}] (${tr.execution_kind || "exec"})`,
           detail: `${tr.command || "-"} · ${trSummary}`,
           quality: tr.quality || "unavailable",
           status: trFailed ? statusBadge("failed", "danger", "shield-x") : (hasCounts || tr.exit_code === 0 ? statusBadge("passed", "ok", "check") : statusBadge("unavailable", "warn", "info")),
@@ -493,18 +580,22 @@ export function renderProjectDetailView(root, { projectId, projects, showEmptyPr
       ]);
 
       const testCard = el("section", { className: "card" }, [
-        el("h3", { className: "card-title", text: "Test Runs" }),
+        el("h3", { className: "card-title", text: `Intermediate & Developer-Reported Test Runs (${otherTestRuns.length})` }),
         buildTable(
-          ["Run", "Kind", "Pass/Fail/Err", "Duration", "Exit", "Quality"],
-          testRuns.map((t) => [
-            el("span", { className: "mono", text: t.test_run_id }),
-            t.execution_kind || "-",
-            `${t.passed}/${t.failed}/${t.errors}`,
-            fmtDuration(t.duration_s),
-            t.exit_code ?? "-",
-            qualityBadge(t.quality),
-          ]),
-          "No data recorded yet."
+          ["Run", "Role", "Pass/Fail/Err", "Duration", "Exit", "Recorded UTC", "Quality"],
+          otherTestRuns.map((t) => {
+            const hasC = t.passed !== null && t.passed !== undefined && t.failed !== null && t.failed !== undefined;
+            return [
+              el("span", { className: "mono", text: t.test_run_id }),
+              testRoleBadge(t.role),
+              hasC ? `${t.passed}/${t.failed}/${t.errors ?? 0}` : fmtTestRunOutcome(t.passed, t.failed, false, t.exit_code),
+              fmtDuration(t.duration_s),
+              t.exit_code ?? "-",
+              t.recorded_utc || "unavailable",
+              qualityBadge(t.quality),
+            ];
+          }),
+          "No intermediate or developer-reported test runs recorded."
         ),
       ]);
 
@@ -919,7 +1010,7 @@ export function renderQuotaView(root, { apiGet, lastQuotaError, refreshQuota }) 
 
   root.appendChild(
     el("div", { className: "banner banner-info" }, [
-      el("span", { text: "Scope notice: Subscription quota (account-wide) is global to the account and never scoped or attributed per project." }),
+      el("span", { text: "Scope notice: Subscription quota (account-wide — may include other usage) is global to the account and never scoped or attributed per project." }),
     ])
   );
 
@@ -1000,6 +1091,72 @@ export function renderQuotaView(root, { apiGet, lastQuotaError, refreshQuota }) 
           ],
         })
       );
+
+      const consTotals = data.consumption_totals || [];
+      const consRows = data.consumption || [];
+      const fmtPctPts = (val) => (val === null || val === undefined ? "unavailable" : `${(Number(val) * 100).toFixed(2)}%`);
+      const fmtQDelta = (consumed, replenished, status) => {
+        if (status === "replenished_during_dispatch") {
+          return replenished !== null && replenished !== undefined
+            ? `replenished_during_dispatch (0.00% consumed, +${(replenished * 100).toFixed(2)}%)`
+            : "replenished_during_dispatch (0.00% consumed)";
+        }
+        if (status === "replenished") {
+          return replenished !== null && replenished !== undefined
+            ? `replenished (+${(replenished * 100).toFixed(2)}%)`
+            : "replenished";
+        }
+        if (status === "outside_dispatch") return "outside_dispatch (not dispatch consumption)";
+        if (status === "unchanged") return "0.00% (unchanged)";
+        return consumed !== null && consumed !== undefined ? `${(consumed * 100).toFixed(2)}%` : "unavailable";
+      };
+
+      if (consTotals.length > 0) {
+        holder.appendChild(
+          el("section", { className: "card" }, [
+            el("div", { className: "card-header" }, [
+              el("h3", { className: "card-title", text: "Quota Consumption Totals (Account-Wide — may include other usage)" }),
+              qualityBadge(data.quality || "unavailable"),
+            ]),
+            el("p", {
+              className: "muted",
+              text: "Canonical consumption = sum of max(0, before - after) per dispatch. Replenished is reported separately and never subtracted. First-to-last difference is labelled net change.",
+            }),
+            buildTable(
+              ["Pool", "Weekly Consumed", "5h Consumed", "Weekly Replenished", "5h Replenished", "Weekly net change", "5h net change", "Flagged", "Quality"],
+              consTotals.map((tot) => [
+                tot.pool,
+                fmtPctPts(tot.weekly_consumed_total),
+                fmtPctPts(tot.h5_consumed_total),
+                fmtPctPts(tot.weekly_replenished_total),
+                fmtPctPts(tot.h5_replenished_total),
+                fmtPctPts(tot.weekly_net_change),
+                fmtPctPts(tot.h5_net_change),
+                tot.flagged
+                  ? statusBadge(`replenished_during_dispatch (${tot.replenished_during_dispatch_count})`, "warn", "warn")
+                  : statusBadge("none", "ok", "check"),
+                qualityBadge(tot.quality),
+              ])
+            ),
+            consRows.length
+              ? buildTable(
+                  ["Pool", "Kind", "From UTC", "To UTC", "Weekly Delta", "5h Delta", "Flag", "Attribution", "Quality"],
+                  consRows.map((q) => [
+                    q.pool,
+                    q.transition_kind || "standalone",
+                    el("span", { className: "mono", text: q.from_utc }),
+                    el("span", { className: "mono", text: q.to_utc }),
+                    fmtQDelta(q.weekly_consumed, q.weekly_replenished, q.weekly_status),
+                    fmtQDelta(q.h5_consumed, q.h5_replenished, q.h5_status),
+                    q.flagged ? statusBadge(q.flag_reason || "replenished_during_dispatch", "warn", "warn") : "-",
+                    q.attributable_dispatch_id || q.attribution_status || "unattributable",
+                    qualityBadge(q.quality),
+                  ])
+                )
+              : null,
+          ].filter(Boolean))
+        );
+      }
 
       holder.appendChild(
         el("section", { className: "card" }, [
@@ -1375,28 +1532,42 @@ export function renderReportsView(root, { projects, selectedProjectId, showEmpty
 
         // Quota consumption preview
         const fmtQcDelta = (consumed, replenished, status) => {
+          if (status === "replenished_during_dispatch") {
+            return replenished !== null && replenished !== undefined
+              ? `replenished_during_dispatch (0.00% consumed, +${(replenished * 100).toFixed(2)}%)`
+              : "replenished_during_dispatch (0.00% consumed)";
+          }
           if (status === "replenished") {
             return replenished !== null && replenished !== undefined
               ? `replenished (+${(replenished * 100).toFixed(2)}%)`
               : "replenished";
+          }
+          if (status === "outside_dispatch") {
+            return "outside_dispatch (not dispatch consumption)";
+          }
+          if (status === "unchanged") {
+            return "0.00% (unchanged)";
           }
           if (consumed !== null && consumed !== undefined) {
             return `${(consumed * 100).toFixed(2)}%`;
           }
           return "unavailable";
         };
+        const fmtQcPct = (v) => (v === null || v === undefined ? "unavailable" : `${(Number(v) * 100).toFixed(2)}%`);
         const qct = t.quota_consumption_totals || [];
         outHolder.appendChild(
           el("section", { className: "card" }, [
-            el("h3", { className: "card-title", text: "Quota Consumption Between Snapshots (Account-Wide)" }),
+            el("h3", { className: "card-title", text: "Quota Consumption Between Snapshots (Account-Wide — may include other usage)" }),
             buildTable(
-              ["Pool", "From UTC", "To UTC", "Weekly Delta", "5h Delta", "Attribution", "Dispatch", "Quality"],
+              ["Pool", "Kind", "From UTC", "To UTC", "Weekly Delta", "5h Delta", "Flag", "Attribution", "Dispatch", "Quality"],
               qc.map((q) => [
                 q.pool,
+                q.transition_kind || "standalone",
                 el("span", { className: "mono", text: q.from_utc }),
                 el("span", { className: "mono", text: q.to_utc }),
                 fmtQcDelta(q.weekly_consumed, q.weekly_replenished, q.weekly_status),
                 fmtQcDelta(q.h5_consumed, q.h5_replenished, q.h5_status),
+                q.flagged ? statusBadge(q.flag_reason || "replenished_during_dispatch", "warn", "warn") : "-",
                 q.attribution_status,
                 q.attributable_dispatch_id || "unattributable",
                 qualityBadge(q.quality),
@@ -1405,15 +1576,20 @@ export function renderReportsView(root, { projects, selectedProjectId, showEmpty
             ),
             qct.length
               ? el("div", { style: "margin-top:10px" }, [
-                  el("h4", { className: "card-title", text: "Consumption Totals (Replenished Excluded)" }),
+                  el("h4", { className: "card-title", text: "Consumption Totals (Account-Wide — may include other usage; Replenished Never Subtracted)" }),
                   buildTable(
-                    ["Pool", "Weekly Consumed", "5h Consumed", "Consumed Transitions", "Replenished Excluded", "Quality"],
+                    ["Pool", "Weekly Consumed", "5h Consumed", "Weekly Replenished", "5h Replenished", "Weekly net change", "5h net change", "Consumed Pairs", "Replenished", "Flagged", "Quality"],
                     qct.map((tot) => [
                       tot.pool,
-                      `${(tot.weekly_consumed_total * 100).toFixed(2)}%`,
-                      `${(tot.h5_consumed_total * 100).toFixed(2)}%`,
+                      fmtQcPct(tot.weekly_consumed_total),
+                      fmtQcPct(tot.h5_consumed_total),
+                      fmtQcPct(tot.weekly_replenished_total),
+                      fmtQcPct(tot.h5_replenished_total),
+                      fmtQcPct(tot.weekly_net_change),
+                      fmtQcPct(tot.h5_net_change),
                       fmtNum(tot.consumed_transitions),
                       fmtNum(tot.replenished_transitions),
+                      tot.flagged ? statusBadge(`flagged (${tot.replenished_during_dispatch_count})`, "warn", "warn") : "0",
                       qualityBadge(tot.quality),
                     ])
                   ),
@@ -1461,6 +1637,56 @@ export function renderReportsView(root, { projects, selectedProjectId, showEmpty
               "No daily activity in this period."
             ),
           ])
+        );
+
+        const trRes = rep.test_results || {};
+        const trPerProj = trRes.per_project || [];
+        const trOther = (trRes.supervisor_intermediate || []).concat(trRes.developer_reported || []);
+        outHolder.appendChild(
+          el("section", { className: "card" }, [
+            el("h3", { className: "card-title", text: "Test Results: Final Verified vs Intermediate / Developer" }),
+            buildTable(
+              ["Project", "Role", "Passed / Failed / Skipped", "Exit", "Recorded UTC", "Verification", "Quality"],
+              trPerProj.map((tp) => {
+                const fv = tp.final_verified;
+                if (!fv) {
+                  return [tp.project_name, statusBadge("none", "warn", "warn"), "No final verified test result recorded", "-", "-", "-", qualityBadge("unavailable")];
+                }
+                const hasC = fv.passed !== null && fv.passed !== undefined && fv.failed !== null && fv.failed !== undefined;
+                return [
+                  tp.project_name,
+                  testRoleBadge("final_verified"),
+                  hasC ? `${fmtNum(fv.passed)} / ${fmtNum(fv.failed)} / ${fmtNum(fv.skipped ?? 0)}` : "counts unavailable",
+                  fv.exit_code ?? "-",
+                  fv.recorded_utc || "unavailable",
+                  fv.verified_ref || "-",
+                  qualityBadge(fv.quality),
+                ];
+              }),
+              "No final verified test result recorded"
+            ),
+            trOther.length
+              ? el("div", { style: "margin-top:10px" }, [
+                  el("h4", { className: "card-title", text: "Intermediate & Developer-Reported Test Runs (Separate)" }),
+                  buildTable(
+                    ["Project", "Run ID", "Role", "Command", "Passed / Failed / Skipped", "Exit", "Recorded UTC", "Quality"],
+                    trOther.map((tr) => {
+                      const hasC = tr.passed !== null && tr.passed !== undefined && tr.failed !== null && tr.failed !== undefined;
+                      return [
+                        tr.project_name,
+                        el("span", { className: "mono", text: tr.test_run_id }),
+                        testRoleBadge(tr.role),
+                        tr.command || "-",
+                        hasC ? `${fmtNum(tr.passed)} / ${fmtNum(tr.failed)} / ${fmtNum(tr.skipped ?? 0)}` : "counts unavailable",
+                        tr.exit_code ?? "-",
+                        tr.recorded_utc || "unavailable",
+                        qualityBadge(tr.quality),
+                      ];
+                    })
+                  ),
+                ])
+              : null,
+          ].filter(Boolean))
         );
       })
       .catch((err) => {
@@ -1804,6 +2030,9 @@ export function renderQualityView(root, { selectedProjectId, apiGet }) {
     .then((data) => {
       clearNode(holder);
       const bvf = data.baseline_vs_final || [];
+      const allRuns = data.test_runs || [];
+      const finalRuns = allRuns.filter((t) => t.role === "final_verified");
+      const interAndDevRuns = allRuns.filter((t) => t.role !== "final_verified");
       const tfSum = data.test_failures_summary || {};
       const tFails = data.test_failures || [];
       const finds = data.findings || [];
@@ -1813,6 +2042,7 @@ export function renderQualityView(root, { selectedProjectId, apiGet }) {
 
       holder.appendChild(
         el("div", { className: "kpi-grid" }, [
+          kpiTile("Final Verified Runs", fmtNum(finalRuns.length), finalRuns.length ? finalRuns[0].quality : "unavailable", finalRuns.length ? "Bound to final verification" : "No final verified test result recorded"),
           kpiTile("New Failures", fmtNum(tfSum.new || 0), "measured", "Test failures introduced in iteration"),
           kpiTile("Pre-existing Failures", fmtNum(tfSum["pre-existing"] || 0), "measured", "Failed in earlier iterations too"),
           kpiTile("Environmental Failures", fmtNum(tfSum.environmental || 0), "measured", "Timeout / OS / permission errors"),
@@ -1822,14 +2052,14 @@ export function renderQualityView(root, { selectedProjectId, apiGet }) {
         ])
       );
 
-      const bvfCols = ["Project", "Runs", "Latest Run", "Baseline Pass/Fail", "Final Pass/Fail", "Delta Pass", "Delta Fail", "Quality", "Assemblies"];
+      const bvfCols = ["Project", "Final Verified Test Result", "Role", "Baseline Pass/Fail", "Delta Pass", "Delta Fail", "Intermediate / Dev Runs", "Quality", "Assemblies"];
       let bvfBody;
       if (!bvf.length) {
-        bvfBody = el("p", { className: "muted", text: "No test runs recorded." });
+        bvfBody = el("p", { className: "muted", text: "No final verified test result recorded" });
       } else {
         const tbody = el("tbody");
         for (const r of bvf) {
-          const parts = r.latest_parts || [];
+          const parts = (r.has_final_verified ? r.final_parts : r.latest_parts) || [];
           let toggleCell = "-";
           let detailRow = null;
           if (parts.length > 0) {
@@ -1867,8 +2097,14 @@ export function renderQualityView(root, { selectedProjectId, apiGet }) {
           tbody.appendChild(
             el("tr", {}, [
               el("td", {}, r.project_name),
-              el("td", {}, fmtNum(r.runs_count)),
-              el("td", {}, fmtTestRunOutcome(r.latest_passed, r.latest_failed, r.latest_counts_available, r.latest_exit_code)),
+              el(
+                "td",
+                {},
+                r.has_final_verified
+                  ? fmtTestRunOutcome(r.final_passed, r.final_failed, r.final_counts_available, r.final_exit_code)
+                  : "No final verified test result recorded"
+              ),
+              el("td", {}, r.has_final_verified ? testRoleBadge("final_verified") : statusBadge("not recorded", "warn", "warn")),
               el(
                 "td",
                 {},
@@ -1876,16 +2112,10 @@ export function renderQualityView(root, { selectedProjectId, apiGet }) {
                   ? fmtTestRunOutcome(r.baseline_passed, r.baseline_failed, r.baseline_counts_available, r.baseline_exit_code)
                   : "not recorded"
               ),
-              el(
-                "td",
-                {},
-                r.has_baseline_final
-                  ? fmtTestRunOutcome(r.final_passed, r.final_failed, r.final_counts_available, r.final_exit_code)
-                  : "not recorded"
-              ),
               el("td", {}, r.delta_passed !== null && r.delta_passed !== undefined ? String(r.delta_passed) : "-"),
               el("td", {}, r.delta_failed !== null && r.delta_failed !== undefined ? String(r.delta_failed) : "-"),
-              el("td", {}, qualityBadge(r.quality)),
+              el("td", {}, `${fmtNum(r.intermediate_runs_count || 0)} inter / ${fmtNum(r.developer_reported_count || 0)} dev`),
+              el("td", {}, qualityBadge(r.has_final_verified ? (r.final_quality || r.quality) : "unavailable")),
               el("td", {}, toggleCell),
             ])
           );
@@ -1903,8 +2133,28 @@ export function renderQualityView(root, { selectedProjectId, apiGet }) {
 
       holder.appendChild(
         el("section", { className: "card" }, [
-          el("h3", { className: "card-title", text: "Tests: Baseline vs Final" }),
+          el("h3", { className: "card-title", text: "Final Verified Test Results (vs Baseline)" }),
           bvfBody,
+        ])
+      );
+
+      holder.appendChild(
+        el("section", { className: "card" }, [
+          el("h3", { className: "card-title", text: `Intermediate & Developer-Reported Test Runs (${interAndDevRuns.length})` }),
+          buildTable(
+            ["Project", "Run ID", "Role", "Command", "Outcome (Pass / Fail)", "Exit", "Recorded UTC", "Quality"],
+            interAndDevRuns.map((tr) => [
+              tr.project_name,
+              el("span", { className: "mono", text: tr.test_run_id }),
+              testRoleBadge(tr.role),
+              tr.command || "-",
+              fmtTestRunOutcome(tr.passed, tr.failed, tr.counts_available, tr.exit_code),
+              tr.exit_code ?? "-",
+              tr.recorded_utc || "unavailable",
+              qualityBadge(tr.quality),
+            ]),
+            "No intermediate or developer-reported test runs recorded."
+          ),
         ])
       );
 

@@ -3523,9 +3523,17 @@ def cmd_outcome(args):
     after = (snaps.get("after") or {}).get("pools") or {}
     deltas = {}
     for pname in sorted(set(before) & set(after)):
-        dw = round(max(0.0, before[pname]["weekly"] - after[pname]["weekly"]), 6)
-        d5 = round(max(0.0, before[pname]["5h"] - after[pname]["5h"]), 6)
-        deltas[pname] = {"weekly": dw, "5h": d5}
+        raw_w = before[pname]["weekly"] - after[pname]["weekly"]
+        raw_5 = before[pname]["5h"] - after[pname]["5h"]
+        dw = round(max(0.0, raw_w), 6)
+        d5 = round(max(0.0, raw_5), 6)
+        deltas[pname] = {
+            "weekly": dw,
+            "5h": d5,
+            "weekly_status": "replenished_during_dispatch" if raw_w < 0 else "consumed",
+            "5h_status": "replenished_during_dispatch" if raw_5 < 0 else "consumed",
+            "replenished_during_dispatch": bool(raw_w < 0 or raw_5 < 0),
+        }
 
     stats = load_model_stats(args)
     key = "{}::{}".format(args.model, args.category)

@@ -1330,9 +1330,16 @@ def _upsert_quota_snapshot(
     blocked=0,
     source_kind=None,
     quality="reported",
+    snapshot_role="standalone",
+    pair_key=None,
+    iteration_num=None,
+    attributable_dispatch_id=None,
+    attribution_status="unattributable",
     tracker=None,
 ):
     eff_reset = reset_utc or h5_reset_utc or weekly_reset_utc
+    role_val = snapshot_role if snapshot_role in ("before", "after", "standalone") else "standalone"
+    attr_stat = "attributable" if attribution_status == "attributable" else "unattributable"
     if tracker is not None:
         tracker.snapshot(conn, "quota_snapshots", snapshot_id)
     conn.execute(
@@ -1340,8 +1347,9 @@ def _upsert_quota_snapshot(
         INSERT INTO quota_snapshots (
             snapshot_id, captured_utc, pool, weekly_remaining, h5_remaining,
             reset_utc, weekly_reset_utc, h5_reset_utc,
-            blocked, source_kind, attribution_status, quality
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unattributable', ?)
+            blocked, source_kind, attributable_dispatch_id, attribution_status,
+            snapshot_role, pair_key, iteration_num, quality
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(snapshot_id) DO UPDATE SET
             weekly_remaining = COALESCE(excluded.weekly_remaining, quota_snapshots.weekly_remaining),
             h5_remaining = COALESCE(excluded.h5_remaining, quota_snapshots.h5_remaining),
@@ -1350,6 +1358,17 @@ def _upsert_quota_snapshot(
             h5_reset_utc = COALESCE(excluded.h5_reset_utc, quota_snapshots.h5_reset_utc),
             blocked = excluded.blocked,
             source_kind = COALESCE(excluded.source_kind, quota_snapshots.source_kind),
+            attributable_dispatch_id = COALESCE(excluded.attributable_dispatch_id, quota_snapshots.attributable_dispatch_id),
+            attribution_status = CASE
+                WHEN excluded.attribution_status = 'attributable' THEN 'attributable'
+                ELSE quota_snapshots.attribution_status
+            END,
+            snapshot_role = CASE
+                WHEN excluded.snapshot_role != 'standalone' THEN excluded.snapshot_role
+                ELSE quota_snapshots.snapshot_role
+            END,
+            pair_key = COALESCE(excluded.pair_key, quota_snapshots.pair_key),
+            iteration_num = COALESCE(excluded.iteration_num, quota_snapshots.iteration_num),
             quality = CASE
                 WHEN excluded.quality = 'measured' THEN 'measured'
                 ELSE quota_snapshots.quality
@@ -1366,6 +1385,11 @@ def _upsert_quota_snapshot(
             h5_reset_utc,
             int(bool(blocked)),
             source_kind,
+            attributable_dispatch_id,
+            attr_stat,
+            role_val,
+            pair_key,
+            iteration_num,
             quality,
         ),
     )
@@ -1643,7 +1667,77 @@ def _ingest_model_stats(conn, path, stats, tracker=None):
         _upsert_cursor(conn, meta, "model_stats", meta["file_size"])
 
 
-def _ingest_project_state(conn, path, stats, tracker=None):
+def _infer_last_test_context(st, lt, cur_it):
+    """Determine (iteration_num, lt_utc, role, verified_ref) for state.json last_test using timestamp/iteration linkage."""
+    lt_utc = _to_iso_utc(lt.get("utc"))
+    lt_it = _safe_int_opt(lt.get("iteration"))
+
+    checkpoints = {}
+    for cp in (st.get("progress") or {}).get("checkpoints") or ():
+        if isinstance(cp, dict) and cp.get("iteration") is not None and cp.get("utc"):
+            it_c = _safe_int_opt(cp.get("iteration"))
+            ts_c = _to_iso_utc(cp.get("utc"))
+            if it_c is not None and ts_c:
+                checkpoints[it_c] = ts_c
+
+    snap_starts = {}
+    for k, v in (st.get("usage_snapshots") or {}).items():
+        if isinstance(v, dict) and isinstance(v.get("before"), dict) and v["before"].get("utc"):
+            it_s = _safe_int_opt(k)
+            ts_s = _to_iso_utc(v["before"].get("utc"))
+            if it_s is not None and ts_s:
+                snap_starts[it_s] = ts_s
+
+    lr = st.get("last_run") if isinstance(st.get("last_run"), dict) else {}
+    lr_it = _safe_int_opt(lr.get("iteration"))
+    lr_utc = _to_iso_utc(lr.get("utc"))
+
+    la = st.get("last_audit") if isinstance(st.get("last_audit"), dict) else {}
+    la_it = _safe_int_opt(la.get("iteration"))
+    la_utc = _to_iso_utc(la.get("utc"))
+
+    reqs = st.get("requirements") if isinstance(st.get("requirements"), dict) else {}
+    verified_iters = set()
+    for rinfo in reqs.values():
+        if isinstance(rinfo, dict) and str(rinfo.get("status") or "").upper() == "VERIFIED":
+            vi = _safe_int_opt(rinfo.get("verified_iteration"))
+            if vi is not None:
+                verified_iters.add(vi)
+
+    if lt_it is None:
+        if lt_utc and cur_it is not None:
+            cur_start_cands = [t for t in (snap_starts.get(cur_it), checkpoints.get(cur_it - 1)) if t]
+            if cur_start_cands and lt_utc < max(cur_start_cands):
+                earlier = [k for k, t in snap_starts.items() if k < cur_it and t <= lt_utc]
+                lt_it = max(earlier) if earlier else max(1, cur_it - 1)
+            else:
+                lt_it = cur_it
+        else:
+            lt_it = cur_it
+
+    has_final_verify = (cur_it is not None) and (
+        (la_it == cur_it) or (str(st.get("status") or "").lower() == "done" and cur_it in verified_iters)
+    )
+    in_final_iter = (lt_it is not None and cur_it is not None and lt_it == cur_it)
+
+    is_final = False
+    verified_ref = None
+    if has_final_verify and in_final_iter:
+        after_final_start = not (lt_utc and snap_starts.get(cur_it) and lt_utc < snap_starts[cur_it])
+        after_final_dispatch = True
+        if lr_it == cur_it and lr_utc:
+            after_final_dispatch = bool(lt_utc and lt_utc >= lr_utc)
+        elif lr_utc and not lt_utc:
+            after_final_dispatch = False
+        if lt_utc and after_final_start and after_final_dispatch:
+            is_final = True
+            verified_ref = f"last_audit:it{cur_it}" if la_it == cur_it else f"verify:it{cur_it}"
+
+    role = "final_verified" if is_final else "supervisor_intermediate"
+    return lt_it, lt_utc, role, verified_ref
+
+
+def _ingest_project_state(conn, path, stats, tracker=None, state_meta=None):
     meta = _file_meta(path)
     cur = _get_cursor(conn, meta["path_hash"])
     if (
@@ -1696,6 +1790,7 @@ def _ingest_project_state(conn, path, stats, tracker=None):
             for _it_key, labels in snaps.items():
                 if not isinstance(labels, dict):
                     continue
+                snap_it_num = _safe_int_opt(_it_key)
                 for _lbl, snap in labels.items():
                     if not isinstance(snap, dict):
                         continue
@@ -1703,6 +1798,13 @@ def _ingest_project_state(conn, path, stats, tracker=None):
                     if not isinstance(pools, dict) or not pools:
                         continue
                     cap = _to_iso_utc(snap.get("utc")) or mtime_iso
+                    lbl_norm = str(_lbl or "").strip().lower()
+                    s_role = lbl_norm if lbl_norm in ("before", "after") else "standalone"
+                    p_key = (
+                        f"{proj_id}:it:{_it_key}"
+                        if (proj_id and s_role in ("before", "after"))
+                        else (f"state:it:{_it_key}" if s_role in ("before", "after") else None)
+                    )
                     for pool_name, pinfo in pools.items():
                         if not isinstance(pinfo, dict) or not str(pool_name).strip():
                             continue
@@ -1734,6 +1836,9 @@ def _ingest_project_state(conn, path, stats, tracker=None):
                             h5_reset_utc=h5_reset,
                             blocked=0,
                             source_kind="state_usage_snapshot",
+                            snapshot_role=s_role,
+                            pair_key=p_key,
+                            iteration_num=snap_it_num,
                             tracker=tracker,
                         )
 
@@ -1986,7 +2091,13 @@ def _ingest_project_state(conn, path, stats, tracker=None):
             lt = st.get("last_test")
             if isinstance(lt, dict) and lt.get("command"):
                 ec = _safe_int_opt(lt.get("exit_code"))
-                tr_id = f"state_test:{proj_id}:{cur_it if cur_it is not None else 0}"
+                lt_it, lt_utc, lt_role, lt_ver_ref = _infer_last_test_context(st, lt, cur_it)
+                lt_iter_id = (
+                    _ensure_iteration(conn, proj_id, lt_it, quality="declared", tracker=tracker)
+                    if lt_it is not None
+                    else cur_iter_id
+                )
+                tr_id = f"state_test:{proj_id}:{lt_it if lt_it is not None else 0}"
                 lt_parts = []
                 for k in ("summary", "output", "stdout"):
                     v = lt.get(k)
@@ -2027,9 +2138,11 @@ def _ingest_project_state(conn, path, stats, tracker=None):
                     """
                     INSERT INTO test_runs (
                         test_run_id, iteration_id, project_id, command, execution_kind,
-                        passed, failed, errors, skipped, duration_s, exit_code, quality
-                    ) VALUES (?, ?, ?, ?, 'deterministic_exec', ?, ?, ?, ?, ?, ?, ?)
+                        passed, failed, errors, skipped, duration_s, exit_code,
+                        role, recorded_utc, verified_ref, quality
+                    ) VALUES (?, ?, ?, ?, 'deterministic_exec', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(test_run_id) DO UPDATE SET
+                        iteration_id = excluded.iteration_id,
                         command = excluded.command,
                         passed = excluded.passed,
                         failed = excluded.failed,
@@ -2037,11 +2150,14 @@ def _ingest_project_state(conn, path, stats, tracker=None):
                         skipped = excluded.skipped,
                         duration_s = excluded.duration_s,
                         exit_code = excluded.exit_code,
+                        role = excluded.role,
+                        recorded_utc = COALESCE(excluded.recorded_utc, test_runs.recorded_utc),
+                        verified_ref = excluded.verified_ref,
                         quality = excluded.quality
                     """,
                     (
                         tr_id,
-                        cur_iter_id,
+                        lt_iter_id,
                         proj_id,
                         redact_text(str(lt.get("command")))[:200],
                         tr_passed,
@@ -2050,10 +2166,43 @@ def _ingest_project_state(conn, path, stats, tracker=None):
                         tr_skipped,
                         tr_dur,
                         ec,
+                        lt_role,
+                        lt_utc,
+                        lt_ver_ref,
                         tr_quality,
                     ),
                 )
                 _upsert_test_run_parts(conn, tr_id, parsed_lt.get("parts") or [], "reported")
+
+            if state_meta is not None:
+                reqs_d = st.get("requirements") if isinstance(st.get("requirements"), dict) else {}
+                ver_its = {
+                    _safe_int_opt(r.get("verified_iteration"))
+                    for r in reqs_d.values()
+                    if isinstance(r, dict) and str(r.get("status") or "").upper() == "VERIFIED" and r.get("verified_iteration") is not None
+                }
+                ver_its.discard(None)
+                la_obj = st.get("last_audit") if isinstance(st.get("last_audit"), dict) else None
+                la_it_val = _safe_int_opt(la_obj.get("iteration")) if la_obj else None
+                if la_it_val is not None and (cur_it is None or la_it_val == cur_it):
+                    ver_iid = _ensure_iteration(conn, proj_id, la_it_val, quality="declared", tracker=tracker)
+                    if ver_iid:
+                        conn.execute(
+                            "UPDATE iterations SET outcome = 'verified' WHERE iteration_id = ? AND COALESCE(outcome, '') != 'verified'",
+                            (ver_iid,),
+                        )
+                elif str(st.get("status") or "").lower() == "done" and cur_it is not None and cur_it in ver_its and cur_iter_id:
+                    conn.execute(
+                        "UPDATE iterations SET outcome = 'verified' WHERE iteration_id = ? AND COALESCE(outcome, '') != 'verified'",
+                        (cur_iter_id,),
+                    )
+                state_meta[proj_id] = {
+                    "cur_it": cur_it,
+                    "status": st.get("status"),
+                    "last_audit": la_obj,
+                    "last_run": st.get("last_run") if isinstance(st.get("last_run"), dict) else None,
+                    "verified_iters": ver_its,
+                }
 
             pe_list = st.get("phase_events")
             if isinstance(pe_list, list):
@@ -2366,6 +2515,7 @@ def _ingest_project_evidence_and_markdown(conn, proj_path, proj_id, stats, track
                 if os.path.isfile(tlog_path):
                     stats["files_scanned"] += 1
                     try:
+                        tlog_mtime = _to_iso_utc(os.stat(tlog_path).st_mtime)
                         with open(tlog_path, "r", encoding="utf-8", errors="replace") as fh:
                             tlog_txt = fh.read()
                         parsed = _parse_test_log_counts(tlog_txt)
@@ -2382,8 +2532,9 @@ def _ingest_project_evidence_and_markdown(conn, proj_path, proj_id, stats, track
                             """
                             INSERT INTO test_runs (
                                 test_run_id, iteration_id, project_id, command, execution_kind,
-                                passed, failed, errors, skipped, duration_s, exit_code, quality
-                            ) VALUES (?, ?, ?, 'audit-pack test.log', 'deterministic_exec', ?, ?, ?, ?, ?, ?, ?)
+                                passed, failed, errors, skipped, duration_s, exit_code,
+                                role, recorded_utc, quality
+                            ) VALUES (?, ?, ?, 'audit-pack test.log', 'deterministic_exec', ?, ?, ?, ?, ?, ?, 'supervisor_intermediate', ?, ?)
                             ON CONFLICT(test_run_id) DO UPDATE SET
                                 passed = excluded.passed,
                                 failed = excluded.failed,
@@ -2391,12 +2542,13 @@ def _ingest_project_evidence_and_markdown(conn, proj_path, proj_id, stats, track
                                 skipped = excluded.skipped,
                                 duration_s = COALESCE(excluded.duration_s, test_runs.duration_s),
                                 exit_code = excluded.exit_code,
+                                recorded_utc = COALESCE(excluded.recorded_utc, test_runs.recorded_utc),
                                 quality = excluded.quality
                             """,
                             (
                                 tr_id, iter_id, proj_id,
                                 parsed["passed"], parsed["failed"], parsed["errors"], parsed["skipped"],
-                                parsed["duration_s"], exit_code, tr_quality,
+                                parsed["duration_s"], exit_code, tlog_mtime, tr_quality,
                             ),
                         )
                         _upsert_test_run_parts(conn, tr_id, parsed.get("parts") or [], "measured")
@@ -2599,6 +2751,82 @@ def _ingest_project_evidence_and_markdown(conn, proj_path, proj_id, stats, track
                     )
             _upsert_cursor(conn, meta, "tracker_md", meta["file_size"], project_hash_val=proj_id)
 
+    # Developer iteration reports (iterationN-report.md) -> test_runs with role='developer_reported'
+    rep_patterns = (
+        os.path.join(proj_path, ".agent-runs", "antigravity-dev", "iteration*-report.md"),
+        os.path.join(proj_path, ".agent-runs", "iteration*-report.md"),
+    )
+    seen_rep_files = set()
+    for pat in rep_patterns:
+        for rpath in sorted(glob.glob(pat)):
+            rk = path_key(rpath)
+            if rk in seen_rep_files:
+                continue
+            seen_rep_files.add(rk)
+            meta = _file_meta(rpath)
+            cur = _get_cursor(conn, meta["path_hash"])
+            if (
+                cur is not None
+                and cur["file_size"] == meta["file_size"]
+                and cur["mtime_ns"] == meta["mtime_ns"]
+                and cur["head_sha256"] == meta["head_sha256"]
+            ):
+                stats["files_skipped_unchanged"] += 1
+                continue
+            stats["files_scanned"] += 1
+            try:
+                with open(rpath, "r", encoding="utf-8", errors="replace") as fh:
+                    rep_txt = fh.read(500_000)
+            except OSError:
+                continue
+            m_it_num = re.search(r"iteration(\d+)-report\.md$", os.path.basename(rpath), re.I)
+            rep_it = int(m_it_num.group(1)) if m_it_num else 0
+            parsed_rep = _parse_test_log_counts(rep_txt)
+            rep_mtime = _to_iso_utc(meta["mtime_ns"] / 1_000_000_000.0)
+            with conn:
+                if parsed_rep.get("has_counts"):
+                    rep_iid = _ensure_iteration(conn, proj_id, rep_it, quality="reported", tracker=tracker) if rep_it else None
+                    tr_id = f"dev_report:{proj_id}:{rep_it}"
+                    ec = 1 if (parsed_rep["failed"] > 0 or parsed_rep["errors"] > 0) else 0
+                    if tracker is not None:
+                        tracker.snapshot(conn, "test_runs", tr_id)
+                    conn.execute(
+                        """
+                        INSERT INTO test_runs (
+                            test_run_id, iteration_id, project_id, command, execution_kind,
+                            passed, failed, errors, skipped, duration_s, exit_code,
+                            role, recorded_utc, quality
+                        ) VALUES (?, ?, ?, ?, 'deterministic_exec', ?, ?, ?, ?, ?, ?, 'developer_reported', ?, 'reported')
+                        ON CONFLICT(test_run_id) DO UPDATE SET
+                            iteration_id = excluded.iteration_id,
+                            command = excluded.command,
+                            passed = excluded.passed,
+                            failed = excluded.failed,
+                            errors = excluded.errors,
+                            skipped = excluded.skipped,
+                            duration_s = COALESCE(excluded.duration_s, test_runs.duration_s),
+                            exit_code = excluded.exit_code,
+                            role = 'developer_reported',
+                            recorded_utc = COALESCE(excluded.recorded_utc, test_runs.recorded_utc),
+                            quality = 'reported'
+                        """,
+                        (
+                            tr_id,
+                            rep_iid,
+                            proj_id,
+                            f"dev-report iteration {rep_it}",
+                            parsed_rep["passed"],
+                            parsed_rep["failed"],
+                            parsed_rep["errors"],
+                            parsed_rep["skipped"],
+                            parsed_rep["duration_s"],
+                            ec,
+                            rep_mtime,
+                        ),
+                    )
+                    _upsert_test_run_parts(conn, tr_id, parsed_rep.get("parts") or [], "reported")
+                _upsert_cursor(conn, meta, "dev_report_md", meta["file_size"], project_hash_val=proj_id)
+
     return ev_meta_map, audit_verdicts
 
 
@@ -2653,6 +2881,89 @@ def _ingest_incidents(conn, data_dir, stats, tracker=None):
             _upsert_cursor(conn, meta, "incident", meta["file_size"], project_hash_val=proj_id)
 
 
+def _reconcile_test_run_roles(conn, state_meta, audit_verdicts):
+    """Bind final_verified role strictly to supervisor test runs linked to the final verify/outcome record."""
+    ver_by_proj = {}
+    for av in audit_verdicts or ():
+        if av.get("verified_by_claude") and av.get("outcome") == "verified" and av.get("project_id"):
+            ver_by_proj.setdefault(av["project_id"], []).append(av)
+
+    proj_ids = {
+        r["project_id"]
+        for r in conn.execute("SELECT DISTINCT project_id FROM test_runs WHERE project_id IS NOT NULL").fetchall()
+    }
+    with conn:
+        for pid in sorted(proj_ids):
+            sm = (state_meta or {}).get(pid)
+            final_it = None
+            ver_ref = None
+            if sm is not None:
+                cur_it = sm.get("cur_it")
+                la = sm.get("last_audit") or {}
+                la_it = _safe_int_opt(la.get("iteration"))
+                ver_its = sm.get("verified_iters") or set()
+                if la_it is not None and (cur_it is None or la_it == cur_it):
+                    final_it = la_it
+                    ver_ref = f"last_audit:it{la_it}"
+                elif str(sm.get("status") or "").lower() == "done" and cur_it is not None and cur_it in ver_its:
+                    final_it = cur_it
+                    ver_ref = f"verify:it{cur_it}"
+                elif ver_by_proj.get(pid):
+                    best = max(ver_by_proj[pid], key=lambda x: (x.get("iteration") or 0, x.get("timestamp_utc") or ""))
+                    if best.get("iteration") is not None:
+                        final_it = int(best["iteration"])
+                        ver_ref = f"audit_log:it{final_it}"
+            else:
+                # state.json was skipped unchanged on re-ingest: recover final verified iteration from persisted DB state
+                ver_it_row = conn.execute(
+                    "SELECT iter_num FROM iterations WHERE project_id = ? AND outcome = 'verified' ORDER BY iter_num DESC LIMIT 1",
+                    (pid,),
+                ).fetchone()
+                if ver_it_row is not None:
+                    final_it = int(ver_it_row["iter_num"])
+                    ver_ref = f"verified:it{final_it}"
+                elif ver_by_proj.get(pid):
+                    best = max(ver_by_proj[pid], key=lambda x: (x.get("iteration") or 0, x.get("timestamp_utc") or ""))
+                    if best.get("iteration") is not None:
+                        final_it = int(best["iteration"])
+                        ver_ref = f"audit_log:it{final_it}"
+
+            if final_it is None:
+                # No final verify/outcome linkage: never promote supervisor runs
+                conn.execute(
+                    "UPDATE test_runs SET role = 'supervisor_intermediate', verified_ref = NULL "
+                    "WHERE project_id = ? AND role != 'developer_reported' AND (role != 'supervisor_intermediate' OR verified_ref IS NOT NULL)",
+                    (pid,),
+                )
+                continue
+
+            ev_final_id = f"ev_test:{pid}:{final_it}"
+            ev_row = conn.execute(
+                "SELECT test_run_id FROM test_runs WHERE test_run_id = ? AND role != 'developer_reported'",
+                (ev_final_id,),
+            ).fetchone()
+            if ev_row is not None:
+                conn.execute(
+                    "UPDATE test_runs SET role = 'supervisor_intermediate', verified_ref = NULL "
+                    "WHERE project_id = ? AND role != 'developer_reported' AND test_run_id != ? "
+                    "AND (role != 'supervisor_intermediate' OR verified_ref IS NOT NULL)",
+                    (pid, ev_final_id),
+                )
+                conn.execute(
+                    "UPDATE test_runs SET role = 'final_verified', verified_ref = COALESCE(verified_ref, ?) "
+                    "WHERE test_run_id = ? AND (role != 'final_verified' OR verified_ref IS NULL)",
+                    (ver_ref, ev_final_id),
+                )
+            else:
+                # Keep state_test:<pid>:<final_it> if _infer_last_test_context bound it by timestamp; demote earlier iterations
+                conn.execute(
+                    "UPDATE test_runs SET role = 'supervisor_intermediate', verified_ref = NULL "
+                    "WHERE project_id = ? AND role != 'developer_reported' AND test_run_id != ? "
+                    "AND (role != 'supervisor_intermediate' OR verified_ref IS NOT NULL)",
+                    (pid, f"state_test:{pid}:{final_it}"),
+                )
+
+
 def _reconcile_activities(conn, reg_projects, ev_meta_map, audit_verdicts, stats, tracker=None):
     """Populate and enrich activities for all real dispatches with classification, supervision cost, tests, and outcomes."""
     reg_paths = [item["path"] for item in reg_projects if item.get("path")]
@@ -2686,11 +2997,11 @@ def _reconcile_activities(conn, reg_projects, ev_meta_map, audit_verdicts, stats
     for d in dispatches:
         by_proj.setdefault(d["project_id"], []).append(d)
 
-    # Preload non-negative attributable quota deltas per dispatch_id
+    # Preload canonical max(0, before - after) attributable quota deltas per dispatch_id
     q_snaps = conn.execute(
         """
         SELECT snapshot_id, captured_utc, pool, weekly_remaining, h5_remaining,
-               attributable_dispatch_id, attribution_status, quality
+               attributable_dispatch_id, attribution_status, snapshot_role, pair_key, iteration_num, quality
         FROM quota_snapshots
         ORDER BY pool, captured_utc ASC, rowid ASC
         """
@@ -2700,24 +3011,65 @@ def _reconcile_activities(conn, reg_projects, ev_meta_map, audit_verdicts, stats
     for qs in q_snaps:
         by_pool.setdefault(qs["pool"], []).append(qs)
     for _pool, snaps in by_pool.items():
+        # 1. Explicit before/after dispatch pairs keyed by pair_key
+        pairs = {}
+        for qs in snaps:
+            pk = qs["pair_key"]
+            sr = qs["snapshot_role"] or "standalone"
+            if pk and sr in ("before", "after"):
+                pairs.setdefault(pk, {})[sr] = qs
+        for pk, pair in pairs.items():
+            b_s = pair.get("before")
+            a_s = pair.get("after")
+            if b_s is None or a_s is None:
+                continue
+            target_did = a_s["attributable_dispatch_id"] or b_s["attributable_dispatch_id"]
+            if not target_did and ":" in pk:
+                proj_part, _, it_part = pk.partition(":it:")
+                it_n = _safe_int_opt(it_part)
+                if proj_part and it_n is not None:
+                    cands = [
+                        d for d in by_proj.get(proj_part, ())
+                        if d["iteration_id"] and conn.execute(
+                            "SELECT 1 FROM iterations WHERE iteration_id = ? AND iter_num = ?",
+                            (d["iteration_id"], it_n),
+                        ).fetchone() is not None
+                    ]
+                    if len(cands) == 1:
+                        target_did = cands[0]["dispatch_id"]
+            if not target_did:
+                continue
+            wd = (
+                round(max(0.0, float(b_s["weekly_remaining"]) - float(a_s["weekly_remaining"])), 6)
+                if (b_s["weekly_remaining"] is not None and a_s["weekly_remaining"] is not None)
+                else None
+            )
+            hd = (
+                round(max(0.0, float(b_s["h5_remaining"]) - float(a_s["h5_remaining"])), 6)
+                if (b_s["h5_remaining"] is not None and a_s["h5_remaining"] is not None)
+                else None
+            )
+            q_val = "measured" if (b_s["quality"] == "measured" and a_s["quality"] == "measured") else (a_s["quality"] or "reported")
+            quota_attr_map[target_did] = (hd, wd, q_val)
+
+        # 2. Legacy explicit attributable_dispatch_id snapshot links
         for i in range(1, len(snaps)):
             p_s, c_s = snaps[i - 1], snaps[i]
             if c_s["attribution_status"] != "attributable" or not c_s["attributable_dispatch_id"]:
                 continue
+            if c_s["attributable_dispatch_id"] in quota_attr_map:
+                continue
             wd = (
-                round(float(p_s["weekly_remaining"]) - float(c_s["weekly_remaining"]), 6)
+                round(max(0.0, float(p_s["weekly_remaining"]) - float(c_s["weekly_remaining"])), 6)
                 if (p_s["weekly_remaining"] is not None and c_s["weekly_remaining"] is not None)
                 else None
             )
             hd = (
-                round(float(p_s["h5_remaining"]) - float(c_s["h5_remaining"]), 6)
+                round(max(0.0, float(p_s["h5_remaining"]) - float(c_s["h5_remaining"])), 6)
                 if (p_s["h5_remaining"] is not None and c_s["h5_remaining"] is not None)
                 else None
             )
-            # Exclude negative (replenished) deltas from consumption
-            wd_clean = wd if (wd is not None and wd >= 0) else None
-            hd_clean = hd if (hd is not None and hd >= 0) else None
-            quota_attr_map[c_s["attributable_dispatch_id"]] = (hd_clean, wd_clean, c_s["quality"] or "reported")
+            quota_attr_map[c_s["attributable_dispatch_id"]] = (hd, wd, c_s["quality"] or "reported")
 
     with conn:
         for pid, plist in by_proj.items():
@@ -2868,12 +3220,13 @@ def _reconcile_activities(conn, reg_projects, ev_meta_map, audit_verdicts, stats
                     if repo_path:
                         _clear_ingest_error(conn, sha256_hex(f"unsafe_git_config:{path_key(repo_path)}"), "unsafe_git_config")
 
-                # Test runs, findings, interventions
+                # Test runs, findings, interventions (exclude developer_reported from supervisor test counts)
                 tr_row = None
                 if iid:
                     tr_row = conn.execute(
-                        "SELECT passed, failed, errors, duration_s, quality FROM test_runs WHERE iteration_id = ? "
-                        "ORDER BY CASE WHEN quality='measured' THEN 0 ELSE 1 END, test_run_id DESC LIMIT 1",
+                        "SELECT passed, failed, errors, duration_s, quality FROM test_runs "
+                        "WHERE iteration_id = ? AND COALESCE(role, 'supervisor_intermediate') != 'developer_reported' "
+                        "ORDER BY CASE WHEN role='final_verified' THEN 0 WHEN quality='measured' THEN 1 ELSE 2 END, test_run_id DESC LIMIT 1",
                         (iid,),
                     ).fetchone()
                 t_pass = int(tr_row["passed"]) if tr_row is not None and tr_row["passed"] is not None else None
@@ -3115,8 +3468,9 @@ def ingest_all(
             if os.path.isfile(mpath):
                 _ingest_model_stats(conn, mpath, stats, tracker=tracker)
 
+        state_meta = {}
         for sp in _collect_state_files(data_dir, reg_projects):
-            _ingest_project_state(conn, sp, stats, tracker=tracker)
+            _ingest_project_state(conn, sp, stats, tracker=tracker, state_meta=state_meta)
 
         # (g) Structured audit-pack evidence & Markdown best-effort imports + incidents
         ev_meta_map = {}
@@ -3130,7 +3484,10 @@ def ingest_all(
 
         _ingest_incidents(conn, data_dir, stats, tracker=tracker)
 
-        # (h) Reconcile activities with task classification, supervision attribution, tests, findings & full-cycle fields
+        # (h) Reconcile test run roles (final_verified vs supervisor_intermediate vs developer_reported)
+        _reconcile_test_run_roles(conn, state_meta, all_audit_verdicts)
+
+        # (i) Reconcile activities with task classification, supervision attribution, tests, findings & full-cycle fields
         _reconcile_activities(conn, reg_projects, ev_meta_map, all_audit_verdicts, stats, tracker=tracker)
 
         tracker.finalize(conn, stats)

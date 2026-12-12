@@ -11,15 +11,21 @@ Safety invariants:
 """
 
 import argparse
+import base64
 import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.request
 
 sys.dont_write_bytecode = True
 
@@ -679,21 +685,23 @@ def populate_synthetic_db(db_path):
 
             # Test runs + per-assembly parts + failures
             test_runs = [
-                ("tr-shop-1", "iter-shop-1", p_shop["id"], "dotnet test", "deterministic_exec", 118, 4, 0, 1, 14.2, 1, "measured"),
-                ("tr-shop-2", "iter-shop-2", p_shop["id"], "dotnet test", "deterministic_exec", 124, 0, 0, 1, 13.8, 0, "measured"),
-                ("tr-api-1", "iter-api-1", p_api["id"], "pytest -q", "deterministic_exec", 42, 2, 0, 0, 4.1, 1, "measured"),
-                ("tr-api-2", "iter-api-2", p_api["id"], "pytest -q", "deterministic_exec", 46, 0, 0, 0, 4.4, 0, "measured"),
-                ("tr-cli-1", "iter-cli-1", p_cli["id"], "npm test", "deterministic_exec", 28, 0, 0, 0, 3.2, 0, "measured"),
+                ("tr-shop-dev-1", "iter-shop-1", p_shop["id"], "dev-report iteration 1", "deterministic_exec", 120, 2, 0, 1, 14.0, 1, "developer_reported", ts(-4155), None, "reported"),
+                ("tr-shop-1", "iter-shop-1", p_shop["id"], "dotnet test", "deterministic_exec", 118, 4, 0, 1, 14.2, 1, "supervisor_intermediate", ts(-4140), None, "measured"),
+                ("tr-shop-2", "iter-shop-2", p_shop["id"], "dotnet test", "deterministic_exec", 124, 0, 0, 1, 13.8, 0, "final_verified", ts(-4100), "last_audit:it2", "measured"),
+                ("tr-api-1", "iter-api-1", p_api["id"], "pytest -q", "deterministic_exec", 42, 2, 0, 0, 4.1, 1, "supervisor_intermediate", ts(-2365), None, "measured"),
+                ("tr-api-2", "iter-api-2", p_api["id"], "pytest -q", "deterministic_exec", 46, 0, 0, 0, 4.4, 0, "final_verified", ts(-2320), "last_audit:it2", "measured"),
+                ("tr-cli-1", "iter-cli-1", p_cli["id"], "npm test", "deterministic_exec", 28, 0, 0, 0, 3.2, 0, "supervisor_intermediate", ts(-1160), None, "measured"),
             ]
-            for trid, iid, pid, cmd, ek, pa, fa, er, sk, dur, ec, q in test_runs:
+            for trid, iid, pid, cmd, ek, pa, fa, er, sk, dur, ec, role_v, rec_u, vref, q in test_runs:
                 conn.execute(
                     """
                     INSERT INTO test_runs (
                         test_run_id, iteration_id, project_id, command, execution_kind,
-                        passed, failed, errors, skipped, duration_s, exit_code, quality
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        passed, failed, errors, skipped, duration_s, exit_code,
+                        role, recorded_utc, verified_ref, quality
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (trid, iid, pid, cmd, ek, pa, fa, er, sk, dur, ec, q),
+                    (trid, iid, pid, cmd, ek, pa, fa, er, sk, dur, ec, role_v, rec_u, vref, q),
                 )
 
             parts = [
@@ -811,6 +819,201 @@ def describe_synthetic_db(db_path):
         conn.close()
 
 
+def _ws_connect(ws_url):
+    m_u = re.match(r"^ws://127\.0\.0\.1:(\d+)(/.*)$", ws_url)
+    if not m_u:
+        raise ValueError(f"Unsupported CDP WebSocket URL: {ws_url!r}")
+    port, path = int(m_u.group(1)), m_u.group(2)
+    sock = socket.create_connection(("127.0.0.1", port), timeout=15)
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    req = (
+        f"GET {path} HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{port}\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n"
+    )
+    sock.sendall(req.encode("ascii"))
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise RuntimeError("CDP WebSocket handshake closed")
+        buf += chunk
+    if b"101 " not in buf.split(b"\r\n", 1)[0]:
+        raise RuntimeError(f"CDP WebSocket handshake failed: {buf[:200]!r}")
+    return sock
+
+
+def _ws_send(sock, text):
+    payload = text.encode("utf-8")
+    mask = os.urandom(4)
+    header = bytearray([0x81])
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", n))
+    header.extend(mask)
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    sock.sendall(bytes(header) + masked)
+
+
+def _ws_recv(sock):
+    def read_n(n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise EOFError("CDP WebSocket closed")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    while True:
+        h = read_n(2)
+        opcode = h[0] & 0x0F
+        ln = h[1] & 0x7F
+        if ln == 126:
+            ln = struct.unpack("!H", read_n(2))[0]
+        elif ln == 127:
+            ln = struct.unpack("!Q", read_n(8))[0]
+        if h[1] & 0x80:
+            mkey = read_n(4)
+            data = bytes(b ^ mkey[i % 4] for i, b in enumerate(read_n(ln)))
+        else:
+            data = read_n(ln)
+        if opcode == 0x8:
+            raise EOFError("CDP WebSocket close frame")
+        if opcode == 0x9:
+            # Ping -> Pong
+            continue
+        if opcode in (0x1, 0x2):
+            return data.decode("utf-8")
+
+
+def _cdp_call(sock, msg_id, method, params=None):
+    _ws_send(sock, json.dumps({"id": msg_id, "method": method, "params": params or {}}))
+    while True:
+        msg = json.loads(_ws_recv(sock))
+        if msg.get("id") == msg_id:
+            if "error" in msg:
+                raise RuntimeError(f"CDP {method} error: {msg['error']}")
+            return msg.get("result") or {}
+
+
+def _capture_cdp(browser_exe, url, out_png, spec, ud_dir):
+    """Capture viewport via CDP Emulation (true mobile for <600px, exact desktop otherwise) and verify layout."""
+    is_mobile = int(spec["width"]) < 600
+    proc = subprocess.Popen(
+        [
+            browser_exe,
+            "--headless=new",
+            "--remote-debugging-port=0",
+            f"--user-data-dir={ud_dir}",
+            "--hide-scrollbars",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "about:blank",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    ws = None
+    try:
+        ws_port = None
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            line = proc.stderr.readline()
+            if not line:
+                if proc.poll() is not None:
+                    break
+                continue
+            m_p = re.search(r"ws://127\.0\.0\.1:(\d+)/", line)
+            if m_p:
+                ws_port = int(m_p.group(1))
+                break
+        if ws_port is None:
+            raise RuntimeError("Headless browser did not expose CDP debugging port")
+
+        pages = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{ws_port}/json/list", timeout=10).read().decode("utf-8"))
+        ws_url = pages[0]["webSocketDebuggerUrl"]
+        ws = _ws_connect(ws_url)
+        mid = 1
+        _cdp_call(ws, mid, "Page.enable"); mid += 1
+        _cdp_call(ws, mid, "Emulation.setDeviceMetricsOverride", {
+            "width": int(spec["width"]),
+            "height": int(spec["height"]),
+            "deviceScaleFactor": 1,
+            "mobile": is_mobile,
+            "screenWidth": int(spec["width"]),
+            "screenHeight": int(spec["height"]),
+        }); mid += 1
+        _cdp_call(ws, mid, "Emulation.setEmulatedMedia", {
+            "features": [{"name": "prefers-color-scheme", "value": "dark" if spec.get("theme") == "dark" else "light"}]
+        }); mid += 1
+        _cdp_call(ws, mid, "Page.navigate", {"url": url}); mid += 1
+
+        # Wait until dashboard view finishes rendering (no loading placeholder) and layout settles
+        ready_expr = (
+            "JSON.stringify({"
+            "ready: Boolean(document.querySelector('.kpi-card, .data-table, table, .chart-svg, .empty-state')) "
+            "&& !/Loading |Evaluating |Generating /i.test((document.querySelector('#view-root')||document.body).textContent||''), "
+            "iw: window.innerWidth, ih: window.innerHeight, "
+            "sw: document.documentElement.scrollWidth, "
+            "bw: document.body ? document.body.scrollWidth : 0"
+            "})"
+        )
+        dims = {}
+        for _ in range(40):
+            time.sleep(0.15)
+            ev = _cdp_call(ws, mid, "Runtime.evaluate", {"expression": ready_expr, "returnByValue": True}); mid += 1
+            info = json.loads((ev.get("result") or {}).get("value") or "{}")
+            if info.get("ready"):
+                time.sleep(0.25)
+                ev2 = _cdp_call(ws, mid, "Runtime.evaluate", {"expression": ready_expr, "returnByValue": True}); mid += 1
+                dims = json.loads((ev2.get("result") or {}).get("value") or "{}")
+                break
+        else:
+            raise RuntimeError(f"Timed out waiting for dashboard view {spec['route']} to render")
+
+        if dims.get("iw") != int(spec["width"]):
+            raise RuntimeError(f"Expected innerWidth={spec['width']} for {spec['filename']}, got {dims}")
+        if is_mobile and (dims.get("sw", 0) > dims.get("iw", 0) or dims.get("bw", 0) > dims.get("iw", 0)):
+            raise RuntimeError(f"Mobile horizontal overflow detected at {spec['width']}px: {dims}")
+
+        shot = _cdp_call(ws, mid, "Page.captureScreenshot", {"format": "png", "fromSurface": True})
+        raw_png = base64.b64decode(shot["data"])
+        with open(out_png, "wb") as fh:
+            fh.write(raw_png)
+        return dims
+    finally:
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+
 def capture_one(browser_exe, db_path, empty_dir, out_png, spec):
     """Start unmodified DashboardHTTPServer on 127.0.0.1:0, capture one view, and clean up."""
     cfg = tel_server.DashboardConfig(
@@ -832,26 +1035,7 @@ def capture_one(browser_exe, db_path, empty_dir, out_png, spec):
     ud_dir = tempfile.mkdtemp(prefix="agydash-chrome-ud-")
     try:
         url = srv.launch_url + spec["route"]
-        scheme_val = "0" if spec["theme"] == "dark" else "1"
-        cmd = [
-            browser_exe,
-            "--headless=new",
-            f"--screenshot={out_png}",
-            f"--window-size={spec['width']},{spec['height']}",
-            "--hide-scrollbars",
-            f"--user-data-dir={ud_dir}",
-            f"--blink-settings=preferredColorScheme={scheme_val}",
-            "--virtual-time-budget=2500",
-            "--no-first-run",
-            "--no-default-browser-check",
-            url,
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
-        if res.returncode != 0 or not os.path.isfile(out_png):
-            raise RuntimeError(
-                f"Headless capture failed for {spec['filename']} (rc={res.returncode}): "
-                f"{(res.stderr or res.stdout).strip()[:400]}"
-            )
+        _capture_cdp(browser_exe, url, out_png, spec, ud_dir)
         size = os.path.getsize(out_png)
         if size <= 0:
             raise RuntimeError(f"Captured empty PNG for {spec['filename']}")

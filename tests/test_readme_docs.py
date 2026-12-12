@@ -194,6 +194,99 @@ class SimulatedReadmeDocsTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             make_screenshots.assert_safe_demo_target(os.path.join(os.path.expanduser("~"), ".gemini"))
 
+    def test_aud_doc_01_mobile_css_and_no_overflow_at_390px(self):
+        import shutil
+        import struct
+        import tempfile
+        import threading
+
+        css_text = _read_doc("plugins/antigravity-dev/tools/telemetry/static/style.css")
+        self.assertIn("minmax(0, 1fr)", css_text)
+        self.assertIn("min-width: 0;", css_text)
+
+        mob_png = os.path.join(H.REPO_ROOT, "docs", "images", "overview-mobile.png")
+        with open(mob_png, "rb") as fh:
+            hdr = fh.read(24)
+        w, h = struct.unpack(">II", hdr[16:24])
+        self.assertEqual((w, h), (390, 844))
+
+        try:
+            browser_exe = make_screenshots.find_headless_browser()
+        except FileNotFoundError:
+            self.skipTest("No headless Chrome/Edge browser available for live 390px overflow check")
+
+        from telemetry import server as tel_server
+        tmp_root = tempfile.mkdtemp(prefix="agydash-mob-test-")
+        ud_dir = tempfile.mkdtemp(prefix="agydash-mob-ud-")
+        srv = None
+        try:
+            empty_dir = os.path.join(tmp_root, "empty")
+            os.makedirs(empty_dir, exist_ok=True)
+            db_path = os.path.join(tmp_root, "demo.db")
+            make_screenshots.populate_synthetic_db(db_path)
+            cfg = tel_server.DashboardConfig(
+                db_path=db_path, data_dir=empty_dir, transcript_roots=[], projects=[],
+                runs_dir=empty_dir, guard_runs_dir=empty_dir, evidence_dir=empty_dir,
+                host="127.0.0.1", port=0, idle_timeout_s=60.0,
+            )
+            srv = tel_server.create_dashboard_server(cfg, run_ingest=False)
+            thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+            thread.start()
+            out_png = os.path.join(tmp_root, "probe-mobile.png")
+            dims = make_screenshots._capture_cdp(
+                browser_exe,
+                srv.launch_url + "#overview",
+                out_png,
+                {"filename": "probe-mobile.png", "route": "#overview", "theme": "light", "width": 390, "height": 844},
+                ud_dir,
+            )
+            self.assertEqual(dims["iw"], 390)
+            self.assertLessEqual(dims["sw"], 390)
+            self.assertLessEqual(dims["bw"], 390)
+        finally:
+            if srv is not None:
+                srv.stop()
+            shutil.rmtree(ud_dir, ignore_errors=True)
+            shutil.rmtree(tmp_root, ignore_errors=True)
+
+    def test_aud_doc_02_models_chart_full_labels_and_legend(self):
+        charts_js = _read_doc("plugins/antigravity-dev/tools/telemetry/static/charts.js")
+        self.assertIn("cat.fullLabel || cat.label", charts_js)
+        self.assertIn("chart-legend", charts_js)
+        self.assertIn("svgEl(\"title\"", charts_js)
+        self.assertNotIn("maxChars = rotateLabels ? 16", charts_js)
+
+    def test_aud_doc_03_readme_plain_language_get_started_and_wording(self):
+        readme = _read_doc("README.md")
+        pos_what = readme.find("## What It Does for You")
+        pos_start = readme.find("## Get Started")
+        pos_prob = readme.find("## What Problems It Solves")
+        self.assertGreater(pos_what, 0)
+        self.assertGreater(pos_start, pos_what)
+        self.assertGreater(pos_prob, pos_start)
+
+        what_block = readme[pos_what:pos_start]
+        bullets = [ln for ln in what_block.splitlines() if ln.strip().startswith("- ")]
+        self.assertGreaterEqual(len(bullets), 5)
+        self.assertLessEqual(len(bullets), 8)
+
+        start_block = readme[pos_start:pos_prob]
+        for step_prefix in ("1. ", "2. ", "3. "):
+            self.assertIn(step_prefix, start_block)
+
+        for needle in (
+            "max(0, before - after)",
+            "replenished",
+            "net change",
+            "replenished_during_dispatch",
+            "may include other usage",
+            "final_verified",
+            "supervisor_intermediate",
+            "developer_reported",
+            "No final verified test result recorded",
+        ):
+            self.assertIn(needle, readme)
+
 
 if __name__ == "__main__":
     unittest.main()

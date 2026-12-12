@@ -1099,8 +1099,8 @@ class SimulatedDashboardD3ViewAndSafetyTests(unittest.TestCase):
                         (rid, self.pid_one, ts, out_t, cr_t, ch_j, htu),
                     )
                 conn.execute(
-                    "INSERT INTO test_runs (test_run_id, iteration_id, project_id, command, execution_kind, passed, failed, errors, skipped, duration_s, exit_code, quality) "
-                    "VALUES ('tr-d5-2', 'iter-d5-eff', ?, 'pytest', 'deterministic_exec', 12, 1, 0, 0, 2.5, 1, 'measured')",
+                    "INSERT INTO test_runs (test_run_id, iteration_id, project_id, command, execution_kind, passed, failed, errors, skipped, duration_s, exit_code, role, quality) "
+                    "VALUES ('tr-d5-2', 'iter-d5-eff', ?, 'pytest', 'deterministic_exec', 12, 1, 0, 0, 2.5, 1, 'final_verified', 'measured')",
                     (self.pid_one,),
                 )
                 conn.execute(
@@ -1236,6 +1236,98 @@ class SimulatedDashboardD3ViewAndSafetyTests(unittest.TestCase):
             jp = json.loads(b_p)["project"]
             self.assertEqual(len(jp["test_runs"]), 1)
             self.assertEqual(len(jp["test_runs"][0]["parts"]), 2)
+
+    def test_aud_q_01_quota_api_and_views_js(self):
+        conn = tel_schema.connect(self.db_path)
+        try:
+            with conn:
+                conn.execute("DELETE FROM quota_snapshots")
+                snaps = [
+                    ("q-1b", "2026-12-10T22:59:46Z", "Gemini Models", 0.8056284189224243, 0.7579400539398193, "before", "p1:it:1", 1),
+                    ("q-1a", "2026-12-10T23:21:44Z", "Gemini Models", 0.7988511323928833, 0.7472469210624695, "after", "p1:it:1", 1),
+                    ("q-2b", "2026-12-10T23:43:45Z", "Gemini Models", 0.803047239780426, 0.7476155161857605, "before", "p1:it:2", 2),
+                    ("q-2a", "2026-12-10T23:45:56Z", "Gemini Models", 0.797998309135437, 0.7438356280326843, "after", "p1:it:2", 2),
+                ]
+                for sid, ts, pool, wk, h5, srole, pkey, itn in snaps:
+                    conn.execute(
+                        "INSERT INTO quota_snapshots (snapshot_id, captured_utc, pool, weekly_remaining, h5_remaining, blocked, source_kind, attribution_status, snapshot_role, pair_key, iteration_num, quality) "
+                        "VALUES (?, ?, ?, ?, ?, 0, 'state_usage_snapshot', 'unattributable', ?, ?, ?, 'reported')",
+                        (sid, ts, pool, wk, h5, srole, pkey, itn),
+                    )
+        finally:
+            conn.close()
+
+        with _guard_non_loopback_sockets():
+            cookie = self._authenticate()
+            st_q, _, b_q = self._raw_req("GET", "/api/quota", headers={"Cookie": cookie})
+            self.assertEqual(st_q, 200)
+            jq = json.loads(b_q)
+            self.assertIn("may include other usage", jq.get("caveat", ""))
+            tot = jq["consumption_totals"][0]
+            self.assertAlmostEqual(tot["weekly_consumed_total"], 0.01183, delta=1e-5)
+            self.assertAlmostEqual(tot["h5_consumed_total"], 0.014473, places=6)
+            self.assertAlmostEqual(tot["weekly_replenished_total"], 0.004196, places=6)
+            self.assertAlmostEqual(tot["weekly_net_change"], 0.007630, places=6)
+
+            st_ov, _, b_ov = self._raw_req("GET", "/api/overview", headers={"Cookie": cookie})
+            self.assertEqual(st_ov, 200)
+            jov = json.loads(b_ov)
+            self.assertIn("may include other usage", jov["global"]["quota"].get("caveat", ""))
+            self.assertAlmostEqual(jov["global"]["quota"]["consumption_totals"][0]["weekly_consumed_total"], 0.01183, delta=1e-5)
+
+            _, _, views_b = self._raw_req("GET", "/static/views.js", headers={"Cookie": cookie})
+            views_js = views_b.decode("utf-8")
+            self.assertIn("may include other usage", views_js)
+            self.assertIn("net change", views_js)
+            self.assertIn("replenished_during_dispatch", views_js)
+
+    def test_aud_t_01_quality_and_project_roles_and_none_fallback(self):
+        conn = tel_schema.connect(self.db_path)
+        try:
+            with conn:
+                conn.execute("DELETE FROM test_run_parts WHERE test_run_id IN (SELECT test_run_id FROM test_runs WHERE project_id = ?)", (self.pid_empty,))
+                conn.execute("DELETE FROM test_failures WHERE test_run_id IN (SELECT test_run_id FROM test_runs WHERE project_id = ?)", (self.pid_empty,))
+                conn.execute("DELETE FROM test_runs WHERE project_id = ?", (self.pid_empty,))
+                # Only developer_reported + supervisor_intermediate (no final_verified!)
+                conn.execute(
+                    "INSERT INTO test_runs (test_run_id, iteration_id, project_id, command, execution_kind, passed, failed, errors, skipped, duration_s, exit_code, role, recorded_utc, quality) "
+                    "VALUES ('dev_report:e:1', NULL, ?, 'dev-report iteration 1', 'deterministic_exec', 100, 0, 0, 0, 1.0, 0, 'developer_reported', '2026-12-10T23:20:00Z', 'reported')",
+                    (self.pid_empty,),
+                )
+                conn.execute(
+                    "INSERT INTO test_runs (test_run_id, iteration_id, project_id, command, execution_kind, passed, failed, errors, skipped, duration_s, exit_code, role, recorded_utc, quality) "
+                    "VALUES ('state_test:e:1', NULL, ?, 'dotnet test', 'deterministic_exec', 2502, 34, 0, 3, 476.3, 1, 'supervisor_intermediate', '2026-12-10T23:31:40Z', 'reported')",
+                    (self.pid_empty,),
+                )
+        finally:
+            conn.close()
+
+        with _guard_non_loopback_sockets():
+            cookie = self._authenticate()
+            st_q, _, b_q = self._raw_req("GET", f"/api/quality?project={self.pid_empty}", headers={"Cookie": cookie})
+            self.assertEqual(st_q, 200)
+            jq = json.loads(b_q)
+            row = jq["baseline_vs_final"][0]
+            self.assertFalse(row["has_final_verified"])
+            self.assertIsNone(row["final_passed"])
+            self.assertEqual(row["final_status_label"], "No final verified test result recorded")
+            self.assertEqual(len(jq["test_runs_by_role"]["final_verified"]), 0)
+            self.assertEqual(len(jq["test_runs_by_role"]["supervisor_intermediate"]), 1)
+            self.assertEqual(len(jq["test_runs_by_role"]["developer_reported"]), 1)
+
+            st_p, _, b_p = self._raw_req("GET", f"/api/project/{self.pid_empty}", headers={"Cookie": cookie})
+            self.assertEqual(st_p, 200)
+            jp = json.loads(b_p)["project"]
+            self.assertIsNone(jp["final_verified_test_run"])
+            self.assertEqual(jp["final_verified_message"], "No final verified test result recorded")
+            self.assertEqual({t["role"] for t in jp["test_runs"]}, {"developer_reported", "supervisor_intermediate"})
+
+            _, _, views_b = self._raw_req("GET", "/static/views.js", headers={"Cookie": cookie})
+            views_js = views_b.decode("utf-8")
+            self.assertIn("No final verified test result recorded", views_js)
+            self.assertIn("final_verified", views_js)
+            self.assertIn("supervisor_intermediate", views_js)
+            self.assertIn("developer_reported", views_js)
 
 
 if __name__ == "__main__":

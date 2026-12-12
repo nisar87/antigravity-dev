@@ -9,7 +9,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 8
 
 QUALITY_VALUES = (
     "measured",
@@ -704,6 +704,40 @@ def _migrate_v6(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_test_run_parts_run ON test_run_parts(test_run_id)")
 
 
+def _migrate_v7(conn):
+    """Add snapshot_role/pair_key/iteration_num to quota_snapshots for canonical dispatch-pair consumption."""
+    q_cols = {r[1] for r in conn.execute("PRAGMA table_info(quota_snapshots)").fetchall()}
+    if "snapshot_role" not in q_cols:
+        conn.execute(
+            "ALTER TABLE quota_snapshots ADD COLUMN snapshot_role TEXT NOT NULL DEFAULT 'standalone' "
+            "CHECK (snapshot_role IN ('before','after','standalone'))"
+        )
+    if "pair_key" not in q_cols:
+        conn.execute("ALTER TABLE quota_snapshots ADD COLUMN pair_key TEXT")
+    if "iteration_num" not in q_cols:
+        conn.execute("ALTER TABLE quota_snapshots ADD COLUMN iteration_num INTEGER")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_quota_snapshots_pair ON quota_snapshots(pair_key, pool)")
+    # Force idempotent re-ingest of state.json files so before/after snapshot roles populate on upgraded DBs.
+    conn.execute("DELETE FROM ingest_cursors WHERE source_kind = 'project_state'")
+
+
+def _migrate_v8(conn):
+    """Add role/recorded_utc/verified_ref to test_runs to separate final_verified from intermediate/developer runs."""
+    t_cols = {r[1] for r in conn.execute("PRAGMA table_info(test_runs)").fetchall()}
+    if "role" not in t_cols:
+        conn.execute(
+            "ALTER TABLE test_runs ADD COLUMN role TEXT NOT NULL DEFAULT 'supervisor_intermediate' "
+            "CHECK (role IN ('developer_reported','supervisor_intermediate','final_verified'))"
+        )
+    if "recorded_utc" not in t_cols:
+        conn.execute("ALTER TABLE test_runs ADD COLUMN recorded_utc TEXT")
+    if "verified_ref" not in t_cols:
+        conn.execute("ALTER TABLE test_runs ADD COLUMN verified_ref TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_test_runs_role ON test_runs(project_id, role)")
+    # Force idempotent re-ingest of state.json/markdown so test run roles backfill on upgraded DBs.
+    conn.execute("DELETE FROM ingest_cursors WHERE source_kind IN ('project_state', 'audit_log_md', 'tracker_md', 'dev_report_md')")
+
+
 MIGRATIONS = (
     (1, "initial telemetry schema", _migrate_v1),
     (2, "dispatch guarded/security flags, estimated guard end quality, ingest_errors", _migrate_v2),
@@ -711,6 +745,8 @@ MIGRATIONS = (
     (4, "model analytics, task classification, command hashes, findings/activities enrichment", _migrate_v4),
     (5, "nullable test_runs counts for unavailable test count records", _migrate_v5),
     (6, "per-assembly test_run_parts table", _migrate_v6),
+    (7, "quota_snapshots snapshot_role/pair_key/iteration_num for canonical dispatch-pair consumption", _migrate_v7),
+    (8, "test_runs role/recorded_utc/verified_ref for AUD-T-01 final_verified separation", _migrate_v8),
 )
 
 

@@ -34,7 +34,7 @@ export function renderBarChart({ title, desc, yLabel, xLabel, categories, series
 
   const headers = [xLabel || "Category", ...series.map((s) => s.label), "Quality"];
   const tableRows = categories.map((cat, idx) => [
-    cat.label,
+    cat.fullLabel || cat.label,
     ...series.map((s) => fmt(s.values[idx])),
     qualityBadge(cat.quality || series[0]?.quality || "unavailable"),
   ]);
@@ -52,13 +52,14 @@ export function renderBarChart({ title, desc, yLabel, xLabel, categories, series
     return box;
   }
 
-  const padL = 74;
-  const padR = 24;
+  const maxRawLen = categories.reduce((mx, c) => Math.max(mx, String(c.label || "").length), 0);
+  const rotateLabels = categories.length > 3 || maxRawLen > 10;
+  const padL = rotateLabels ? Math.max(82, Math.min(138, 30 + maxRawLen * 3.8)) : 74;
+  const padR = 28;
   const padT = 20;
-  const rotateLabels = categories.length > 3 || categories.some((c) => String(c.label || "").length > 10);
-  const padB = rotateLabels ? 88 : 56;
-  const W = Math.max(680, padL + padR + categories.length * 60);
-  const H = rotateLabels ? 292 : 260;
+  const padB = rotateLabels ? Math.max(96, Math.min(132, 34 + maxRawLen * 3.2)) : 56;
+  const W = Math.max(820, padL + padR + categories.length * (rotateLabels ? 110 : 80));
+  const H = rotateLabels ? 240 + padB - 48 : 260;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
@@ -144,7 +145,7 @@ export function renderBarChart({ title, desc, yLabel, xLabel, categories, series
       svg.appendChild(rect);
     });
     const rawLbl = String(cat.label || "");
-    const maxChars = rotateLabels ? 16 : 14;
+    const maxChars = rotateLabels ? 44 : 20;
     const labelTxt = rawLbl.length > maxChars ? rawLbl.slice(0, maxChars - 1) + "…" : rawLbl;
     const tx = padL + cIdx * groupW + groupW / 2;
     const ty = padT + plotH + 14;
@@ -152,7 +153,7 @@ export function renderBarChart({ title, desc, yLabel, xLabel, categories, series
       ? {
           x: tx.toFixed(1),
           y: ty.toFixed(1),
-          transform: `rotate(-35 ${tx.toFixed(1)} ${ty.toFixed(1)})`,
+          transform: `rotate(-30 ${tx.toFixed(1)} ${ty.toFixed(1)})`,
           "text-anchor": "end",
           fill: "var(--chart-axis)",
           "font-size": 11,

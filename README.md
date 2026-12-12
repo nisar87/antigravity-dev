@@ -4,6 +4,30 @@
 
 `antigravity-dev` is a supervised plugin for **Claude Code** and **Claude Desktop** where **Claude** acts as a read-only supervisor/auditor (planning, briefing, independent diff review, independent test runs, verification) and **Google Antigravity** (`agy` CLI via `agent-delegation`) is the sole developer. Built for **Claude Pro + Google AI Pro** users who want quota-capped, tamper-checked delegation with deterministic local telemetry and zero paid overages.
 
+## What It Does for You
+
+- **Splits planning from coding:** Claude writes the plan, reviews every file change, and runs tests independently, while Antigravity implements the edits.
+- **Stops runaway background tasks:** Each coding run has a time limit and cleans up all child processes when it finishes or is stopped.
+- **Prevents surprise quota lockouts:** Checks your remaining Antigravity quota before every coding run and pauses automatically when limits are low.
+- **Tracks quota accurately:** Sums per-run usage separately from quota replenishments and shows account-wide totals with a clear caveat that other usage may be included.
+- **Separates verified tests from intermediate checks:** Highlights the final verified test result and keeps earlier intermediate or developer-reported runs clearly labelled apart.
+- **Catches unfinished or broken work early:** Verifies file changes and test results after each iteration instead of trusting a tool's self-report.
+- **Gives you a private local dashboard:** Shows token usage, quota changes, test results, and exportable reports in your browser without using extra AI credits.
+- **Installs and removes cleanly:** Checks prerequisites with your consent and lets you roll back settings anytime.
+
+## Get Started
+
+1. **Install on Windows:** Run the installer in PowerShell (it checks prerequisites and asks before changing settings):
+   ```powershell
+   irm https://github.com/nisar87/antigravity-dev/releases/latest/download/install.ps1 | iex
+   ```
+2. **Start a supervised task:** Run `antigravity-dev` inside a project folder (or open the **Antigravity Dev** Start-Menu shortcut) and describe what you want built or fixed.
+3. **Review progress locally:** Run `antigravity-dev dashboard` (or click **Antigravity Dev Dashboard**) to inspect test results, quota usage, and reports.
+
+---
+
+*Detailed architecture, command reference, security model, and limitations follow below.*
+
 ## What Problems It Solves
 
 - **Orphan trees & hung runs:** `agent-delegation` cancel does not reliably kill Windows child trees; `agy-guard.exe` wraps every `agy` dispatch in a Windows Job Object (`KILL_ON_JOB_CLOSE`), wall-clock timeout (`AGY_GUARD_MAX_SECONDS`, default `3900` s), and workspace mutex.
@@ -122,7 +146,7 @@ Open via `antigravity-dev dashboard`, `python <plugin-dir>\tools\agyctl.py dashb
 
 ![Quota](docs/images/quota.png)
 
-*Quota (`#quota`): account-wide Gemini & Claude/GPT pool gauges, staleness badge, reset times, history chart, and Refresh Quota (Demo data).*
+*Quota (`#quota`): account-wide Gemini & Claude/GPT pool gauges, staleness badge, reset times, canonical consumption (`sum of max(0, before - after)` with separate `replenished` and `net change` plus `may include other usage` caveat), history chart, and Refresh Quota (Demo data).*
 
 ![Models](docs/images/models.png)
 
@@ -134,11 +158,11 @@ Open via `antigravity-dev dashboard`, `python <plugin-dir>\tools\agyctl.py dashb
 
 ![Quality](docs/images/quality.png)
 
-*Quality (`#quality`): baseline vs. final test counts, expandable assembly parts, classified failures, findings, corrections, and verifications (Demo data).*
+*Quality (`#quality`): `final_verified` test results shown prominently vs. `supervisor_intermediate` and `developer_reported` runs labelled separately (or `No final verified test result recorded` when absent), expandable assembly parts, classified failures, findings, corrections, and verifications (Demo data).*
 
 ![Reports](docs/images/reports.png)
 
-*Reports (`#reports`): UTC period rollups with MD/HTML/CSV/JSON/ZIP (`SHA256SUMS`) downloads and `replenished`-excluded quota deltas; parse errors appear at `#ingest-errors` (Demo data).*
+*Reports (`#reports`): UTC period rollups with MD/HTML/CSV/JSON/ZIP (`SHA256SUMS`) downloads, `final_verified` vs. intermediate/developer test sections, and canonical quota consumption (`replenished` separate, `net change` labelled, `replenished_during_dispatch` flagged as 0 consumption) (Demo data).*
 
 ## Full Command Reference
 
@@ -161,7 +185,7 @@ Open via `antigravity-dev dashboard`, `python <plugin-dir>\tools\agyctl.py dashb
 - **Privacy:** All state stays local under `%USERPROFILE%\.antigravity-dev\` (avoids MSIX `%LOCALAPPDATA%` virtualization) and `<project>\.agent-runs\antigravity-dev\`. `telemetry/redact.py` scrubs home paths (`<home>`), OS usernames (`<user>`), secret patterns (`[REDACTED_SECRET]`), and hashes tool commands; nothing is uploaded by `agyctl` or the dashboard.
 - **CI verification (`.github/workflows/rc-verification.yml` on `windows-2022` & `windows-2025`, zero secrets):** `privacy-scan` (real tree scan), `regression` (`run_tests.py --full`), `guard` (real `csc.exe` + Job Objects), `fresh-install` (`dist/install.ps1` + `--try-real-claude`), `upgrade` (`0.9.0` `caf6a80` upgrade + `uninstall --restore`), `recovery` (mid-install kill, `repair`, `hook-pre-dispatch`), and `dashboard` (ingest idempotence, deterministic ZIP SHA-256, live `127.0.0.1` HTTP probes). **Simulated in CI:** `tests/ci/shims/` emulate `claude`, `agy`, and `winget`, and local harness runs pass `--fake-registry`; no real `agy --print`, `claude -p`, or OAuth sign-in runs in CI.
 - **Troubleshooting:** Store Python stub -> `winget install -e --id Python.Python.3.12`; `dispatch_agy` missing / `restart_loop` -> restart Claude + `/antigravity-dev:antigravity-dev resume` or `agyctl repair`; quota exit `8` -> wait until `reset_utc` (never `force=True`); exit `75`/`124` -> `agyctl preflight` / `cancel`; `TAMPERED` -> compare `state.json` mirrors and `git diff -- CLAUDE.md .claude`. See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) and [docs/RECOVERY.md](docs/RECOVERY.md).
-- **Limitations:** Supervised Windows-only workflow; Claude subscription quota/billing is `unavailable`; account-wide quota deltas are `unattributable` across overlapping runs; `n < 3` model slices show `insufficient data` and `model-advice` is suggestions-only; `0.10`/`0.11` A/B token savings await a matched VoxStride run.
+- **Limitations:** Supervised Windows-only workflow; Claude subscription quota/billing is `unavailable`; account-wide quota snapshots may include other usage (consumption sums `max(0, before - after)` per dispatch pair, reports `replenished` separately without subtraction, flags `after > before` as `replenished_during_dispatch` with 0 consumption, and labels first-to-last difference `net change` only); `n < 3` model slices show `insufficient data` and `model-advice` is suggestions-only; `0.10`/`0.11` A/B token savings await a matched VoxStride run.
 
 ## Documentation
 
